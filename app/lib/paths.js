@@ -99,7 +99,7 @@ export const BREW_READ_ENV = Object.freeze({ HOMEBREW_NO_AUTO_UPDATE: '1', HOMEB
 export const RIME_DIR = path.join(HOME, 'Library', 'Rime');
 /** ~/Library/Rime/squirrel.custom.yaml（外观 patch 写入目标） */
 export const RIME_CUSTOM = path.join(RIME_DIR, 'squirrel.custom.yaml');
-/** ~/Library/Rime/squirrel.yaml（22 款皮肤的定义来源） */
+/** ~/Library/Rime/squirrel.yaml（皮肤定义的**源文件**；预览优先读下面的部署产物） */
 export const RIME_SQUIRREL = path.join(RIME_DIR, 'squirrel.yaml');
 /** ~/Library/Rime/build/squirrel.yaml（解析兜底来源） */
 export const RIME_BUILD_SQUIRREL = path.join(RIME_DIR, 'build', 'squirrel.yaml');

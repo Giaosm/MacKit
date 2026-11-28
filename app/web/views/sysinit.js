@@ -126,7 +126,8 @@ export default {
         rows, hint,
         el('div', { class: 'row' }, [el('button', { class: 'btn btn--primary', type: 'button', text: '应用变更', on: { click: applyGit } })]),
       ]), { light: git.installed ? 'ok' : 'warn' });
-      setTimeout(refreshGitHint, 0);
+      // 延后一拍等 DOM 落地再量宽度；期间若已切走视图，就不再操作脱离文档的节点
+      setTimeout(() => { if (card.isConnected) refreshGitHint(); }, 0);
       return card;
     }
     let refreshGitHint = () => {};

@@ -26,6 +26,11 @@
 // 自动档下的策略是「代理优先」（Rime 的联网目标基本都在 GitHub）。失败会自动降级到另一条通道。
 const SOURCE_LABEL = { squirrel: 'squirrel.yaml', build: 'build/squirrel.yaml', degraded: '降级（仅名称）' };
 
+/** 缩略图共用底：棋盘格表示「候选窗浮在桌面之上」，半透明皮肤（alpha<1）能看出叠色 */
+const PREVIEW_BG = 'border-radius:6px; padding:5px; background:repeating-conic-gradient(#ececec 0% 25%, #fafafa 0% 50%) 0 0 / 10px 10px';
+/** 卡片「本次挑选」的描边（与「当前生效」的徽章不是一回事） */
+const CARD_SELECTED = ' border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);';
+
 /**
  * 上游结论的 5 分钟缓存（跨 mount 复用）。
  * 词库 / 模型的「有没有新版」进页面就要看得到，但每次切页都联网没必要；
@@ -63,7 +68,11 @@ export default {
     root.append(head, body);
 
     // ============================ 数据 ============================
+    /** 重入保护：任务 done 事件可能连发，重复 load 会重复请求并反复重建整页 DOM */
+    let loading = false;
     async function load() {
+      if (loading) return;
+      loading = true;
       body.innerHTML = '';
       body.append(el('div', { class: 'view-loading', text: '正在读取 Rime 状态…' }));
       try {
@@ -71,9 +80,16 @@ export default {
           api('GET', '/api/rime/status'), api('GET', '/api/rime/skins'), api('GET', '/api/rime/appearance'),
         ]);
         S.status = status; S.skins = skins; S.appearance = appearance;
-        // 预选当前皮肤（apathy）与当前布局（linear/horizontal → 第 2 项）；必须在 try 内使用三个 const
-        if (S.skin == null && status.currentSkin) S.skin = status.currentSkin;
-        if (S.layoutIdx == null) S.layoutIdx = layoutIndexOf(appearance.layouts, status.currentLayout, status.currentOrientation);
+        // appliedXxx = 配置里**正在生效**的值（决定「当前使用」徽章）；
+        // S.skin / S.layoutIdx = 用户**正在挑选**的值（决定蓝色选择框），两者刻意分开：
+        // 点一下卡片不等于已应用，徽章不能跟着跑。
+        if (status.currentSkin) S.appliedSkin = status.currentSkin;
+        if (status.currentLayout) {
+          S.appliedLayoutIdx = layoutIndexOf(appearance.layouts, status.currentLayout, status.currentOrientation);
+        }
+        // 预选：只在首次进入时对齐到生效值，之后保留用户的选择
+        if (S.skin == null) S.skin = S.appliedSkin || '';
+        if (S.layoutIdx == null) S.layoutIdx = S.appliedLayoutIdx || 1;
         render();
         // 进页面就把「词库 / 模型有没有新版」查出来（用户诉求：「有新版本我都不知道」）。
         // 不 await、不阻塞渲染；5 分钟内有结论就不重复发请求。
@@ -82,6 +98,8 @@ export default {
       } catch (err) {
         body.innerHTML = '';
         body.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` }));
+      } finally {
+        loading = false;
       }
     }
     const gated = () => !!(S.status && S.status.mainSchemaExists === false);     // 主方案缺失 → 置灰
@@ -338,67 +356,199 @@ export default {
       try { await ctx.runTask('rime', 'remove_grammar', { schema: S.grammarScheme }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
-    // ============================ 皮肤网格（22 款） ============================
+    // ============================ 皮肤网格 ============================
     function skinGrid() {
-      const grid = el('div', { class: 'grid grid--4' });
-      for (const sk of (S.skins && S.skins.schemes) || []) grid.append(skinCard(sk));
-      return ui.card('外观 · 皮肤（22 款，色块预览）', el('div', {}, [
-        el('div', { class: 'muted', text: '色块按后端归一化的 {hex, alpha} 以 rgba() 合成（叠在中性底上）：候选窗底色 / 文字色 / 高亮背景 / 高亮文字 / 注释色。' }),
+      const list = (S.skins && S.skins.schemes) || [];
+      // 比 grid--4 更密：缩略图不需要 190px，一屏能看到更多款
+      const grid = el('div', {
+        class: 'grid',
+        style: 'grid-template-columns:repeat(auto-fill, minmax(168px, 1fr)); gap:var(--space-3)',
+      });
+      for (const sk of list) grid.append(skinCard(sk));
+      return ui.card(`外观 · 皮肤（${list.length} 款，候选窗预览）`, el('div', {}, [
+        el('div', { class: 'muted', text: '预览按部署后的 squirrel.yaml 渲染：候选窗底色 / 输入区 / 候选文字 / 编号 / 高亮背景 / 注释，并套用圆角、字号、编号格式与横竖排。棋盘格表示半透明底色。' }),
         grid,
       ]));
     }
 
     function skinCard(sk) {
-      const active = S.skin === sk.id;
+      const selected = S.skin === sk.id;      // 蓝框：本次挑选
+      const applied = S.appliedSkin === sk.id; // 徽章：配置里正在生效
       const btn = el('button', {
         class: 'card', type: 'button',
-        style: 'text-align:left; width:100%; cursor:pointer;' + (active ? ' border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);' : ''),
+        style: 'text-align:left; width:100%; cursor:pointer; padding:var(--space-3);' + (selected ? CARD_SELECTED : ''),
         on: { click: () => { S.skin = sk.id; render(); } },
       }, [
-        candidatePreview(sk.colors),
-        el('div', { class: 'row row--between', style: 'margin-top:6px' }, [
-          el('span', { class: 'nowrap', text: sk.name }),
-          active ? ui.badge('当前使用', 'ok') : null,
+        candidatePreview(sk),
+        el('div', { class: 'row row--between', style: 'margin-top:4px; gap:var(--space-2)' }, [
+          el('span', { class: 'nowrap', style: 'font-size:12px; overflow:hidden; text-overflow:ellipsis', text: sk.name }),
+          applied ? ui.badge('当前使用', 'ok') : null,
         ]),
       ]);
       if (!sk.hasColors) btn.append(el('div', { class: 'muted', style: 'font-size:11px', text: '该方案未定义此颜色（中性色兜底）' }));
       return btn;
     }
 
-    /** 候选窗示意：用 5 个色值渲染（back/text/hilitedBack/hilitedText/comment）。 */
-    function candidatePreview(colors) {
-      const back = cssColor(colors && colors.back);
-      const text = cssColor(colors && colors.text);
-      const hBack = cssColor(colors && colors.hilitedBack);
-      const hText = cssColor(colors && colors.hilitedText);
-      const comment = cssColor(colors && colors.comment);
-      const win = el('div', { style: `background:${back || 'rgba(140,140,140,0.18)'}; border:1px solid rgba(0,0,0,0.08); border-radius:6px; padding:6px 8px;` }, [
-        el('div', { style: `color:${text || 'inherit'}; font-size:12px; line-height:1.5;`, text: 'ni hao' }),
-        el('div', { style: 'margin-top:2px;' }, [
-          el('span', { style: `background:${hBack || 'rgba(140,140,140,0.30)'}; color:${hText || 'inherit'}; font-size:12px; border-radius:4px; padding:0 4px;`, text: '你好' }),
-          el('span', { style: `color:${comment || 'inherit'}; font-size:12px; margin-left:6px;`, text: 'note' }),
-        ]),
+    /**
+     * 候选窗示意：按 squirrel.yaml 的真实字段渲染（颜色按区域取值 + 圆角 / 字号 / 编号 / 排列）。
+     * 缺失字段走 Squirrel 的回退链，而不是一律灰色：
+     *   候选文字 → candidateText → text
+     *   高亮候选 → hilitedCandidateText → hilitedText → 候选文字
+     *   编号     → candidateLabel → label → comment → 文字色
+     */
+    function candidatePreview(sk) {
+      const c = (sk && sk.colors) || {};
+      const m = (sk && sk.meta) || {};
+
+      const inputText = pickColor(c.text) || 'rgba(90,90,90,1)';
+      const candText = pickColor(c.candidateText) || inputText;
+      const hiText = pickColor(c.hilitedCandidateText, c.hilitedText) || candText;
+      const hiBack = pickColor(c.hilitedCandidateBack, c.hilitedBack) || 'rgba(0,122,255,0.16)';
+      const comment = pickColor(c.comment) || 'rgba(140,140,140,1)';
+      const label = pickColor(c.candidateLabel, c.label) || comment;
+      const hiLabel = pickColor(c.hilitedCandidateLabel) || label;
+      const border = pickColor(c.border) || 'rgba(0,0,0,0.10)';
+
+      // 字号：以 font_point 为基准缩到缩略图尺寸（16pt → 10px），保持比例但不占版面
+      const fs = clamp(Math.round((m.fontPoint || 16) * 0.62), 8, 12);
+      const labelFs = clamp(Math.round((m.labelFontPoint || (m.fontPoint || 16) * 0.72) * 0.62), 7, fs);
+      const radius = Number.isFinite(m.cornerRadius) ? clamp(m.cornerRadius, 0, 8) : 3;
+      const bw = Number.isFinite(m.borderWidth) ? clamp(m.borderWidth, 0, 3) : 0;
+      const bh = Number.isFinite(m.borderHeight) ? clamp(m.borderHeight, 0, 8) : 0;
+      const stacked = m.candidateListLayout === 'stacked';
+      // 编号格式两代语法都要认：老版 `%c %@`，新版 `[label]. [candidate]`
+      const fmt = String(m.candidateFormat || '');
+      const showLabel = fmt ? (fmt.includes('%c') || fmt.includes('[label]')) : true;
+      // inline_preedit=true 时拼音显示在「键入位置」（候选窗之外），窗内只有候选 —— 与真实一致
+      const preeditOutside = m.inlinePreedit !== false;
+
+      const padX = Math.round(fs * 0.55);
+      const padY = Math.round(fs * 0.32);
+      const gapX = Math.round(fs * 0.4);
+      const gapY = Math.round(fs * 0.12);
+
+      const preedit = el('span', {
+        style: `color:${inputText}; font-size:${fs}px; opacity:.8; white-space:nowrap`,
+        text: 'ni hao',
+      });
+
+      // 3 个候选足够看出「未选中 / 选中 / 编号」三套颜色，再多只是撑高卡片
+      const words = ['你好', '尼号', '你'];
+      const items = words.map((w, i) => {
+        const sel = i === 0;
+        return el('span', {
+          style: [
+            'display:inline-flex', 'align-items:baseline',
+            `gap:${Math.max(2, Math.round(fs * 0.18))}px`,
+            `padding:0 ${Math.round(fs * 0.24)}px`,
+            `border-radius:${Math.max(radius - 2, 1)}px`,
+            `background:${sel ? hiBack : 'transparent'}`,
+          ].join(';'),
+        }, [
+          showLabel ? el('span', { style: `color:${sel ? hiLabel : label}; font-size:${labelFs}px; opacity:.9`, text: String(i + 1) }) : null,
+          el('span', { style: `color:${sel ? hiText : candText}; font-size:${fs}px`, text: w }),
+        ]);
+      });
+
+      // 页码：真实候选窗常有，同时让 comment 色在预览里可见
+      const pager = el('span', {
+        style: `margin-left:auto; color:${comment}; font-size:${labelFs}px; opacity:.85; white-space:nowrap`,
+        text: '3/12',
+      });
+
+      const rowStyle = stacked
+        ? `display:flex; flex-direction:column; align-items:flex-start; gap:${gapY}px`
+        : `display:flex; flex-wrap:wrap; align-items:baseline; gap:${gapY}px ${gapX}px`;
+
+      const row = el('div', { style: rowStyle }, [...items, pager]);
+      const body = preeditOutside
+        ? [row]
+        : [preedit, el('div', { style: `height:${gapY}px` }), row];
+
+      const win = el('div', {
+        style: [
+          `background:${cssColor(c.back) || 'rgba(255,255,255,0.96)'}`,
+          `border-radius:${radius}px`,
+          `padding:${padY}px ${padX}px`,
+          bw > 0 ? `border:${bw}px solid ${border}` : '',
+          bh > 0
+            ? `box-shadow:0 ${Math.min(bh, 6)}px ${Math.min(bh * 2, 12)}px rgba(0,0,0,.2)`
+            : 'box-shadow:0 1px 2px rgba(0,0,0,.12)',
+          `font-family:${m.fontFace ? String(m.fontFace).split(',')[0].trim() : 'inherit'}`,
+          'overflow:hidden',
+        ].filter(Boolean).join(';'),
+      }, body);
+
+      // 棋盘格底：半透明皮肤（0xee……）能看出叠色，而不是被死白底吃掉
+      return el('div', { style: PREVIEW_BG }, [
+        preeditOutside
+          ? el('div', { style: `color:${inputText}; font-size:${fs}px; opacity:.8; margin:0 0 3px 2px; white-space:nowrap`, text: 'ni hao' })
+          : null,
+        win,
       ]);
-      return el('div', { style: 'background:#ffffff; border-radius:8px; padding:4px;' }, [win]);
     }
 
     // ============================ 布局 + 应用外观 ============================
+    /**
+     * 布局缩略图：直接把「候选排列 × 文字方向」画出来，不再用「横向/水平」这类文字描述。
+     *   · candidate_list_layout: stacked → 候选上下堆叠；linear → 候选并排
+     *   · text_orientation: vertical → 每个候选词逐字竖排（中文传统写法）
+     */
+    function layoutPreview(l) {
+      const stacked = l.layout === 'stacked';
+      const vertical = l.orientation === 'vertical';
+      const words = ['你好', '词典', '输入'];
+      const items = words.map((w, i) => el('span', {
+        style: [
+          'display:inline-flex', 'align-items:center', 'gap:2px',
+          'padding:1px 3px', 'border-radius:3px',
+          vertical ? 'writing-mode:vertical-rl; text-orientation:upright' : '',
+          i === 0 ? 'background:color-mix(in srgb, var(--accent) 20%, transparent)' : '',
+        ].filter(Boolean).join(';'),
+      }, [
+        el('span', { style: 'font-size:8px; opacity:.45', text: String(i + 1) }),
+        el('span', {
+          style: vertical
+            ? 'font-size:11px; line-height:1.15; max-height:30px'
+            : 'font-size:11px; line-height:1.25',
+          text: w,
+        }),
+      ]));
+      return el('div', { style: PREVIEW_BG }, [
+        el('div', {
+          style: 'background:var(--bg-elev); border:1px solid var(--border); border-radius:4px; padding:4px 5px; min-height:28px; display:flex;',
+        }, [
+          el('div', {
+            style: stacked
+              ? 'display:flex; flex-direction:column; align-items:flex-start; gap:2px'
+              : 'display:flex; flex-wrap:wrap; align-items:flex-start; gap:4px',
+          }, items),
+        ]),
+      ]);
+    }
+
     function appearanceCard() {
-      const grid = el('div', { class: 'grid grid--4' });
+      const grid = el('div', {
+        class: 'grid',
+        style: 'grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:var(--space-3)',
+      });
       for (const l of (S.appearance && S.appearance.layouts) || []) {
-        const active = S.layoutIdx === l.index;
+        const selected = S.layoutIdx === l.index;       // 蓝框：本次挑选
+        const applied = S.appliedLayoutIdx === l.index; // 徽章：正在生效
         grid.append(el('button', {
           class: 'card', type: 'button',
-          style: 'text-align:left; cursor:pointer;' + (active ? ' border-color:var(--accent);' : ''),
+          style: 'text-align:left; cursor:pointer; padding:var(--space-3);' + (selected ? CARD_SELECTED : ''),
           on: { click: () => { S.layoutIdx = l.index; render(); } },
         }, [
-          el('div', { class: 'muted', text: layoutGlyph(l) }),
-          el('div', { text: l.label }),
-          active ? ui.badge('当前', 'ok') : null,
+          layoutPreview(l),
+          el('div', { class: 'row row--between', style: 'margin-top:4px' }, [
+            el('span', { class: 'muted', style: 'font-size:11px', text: String(l.index) }),
+            applied ? ui.badge('当前', 'ok') : null,
+          ]),
         ]));
       }
       return ui.card('外观 · 布局（4 种）', el('div', {}, [
-        el('div', { class: 'muted', text: '布局映射：1→竖向/水平、2→横向/水平、3→竖向/垂直、4→横向/垂直（与后端完全一致）。' }),
+        el('div', { class: 'muted', text: '点缩略图切换候选排列方式与文字方向。' }),
         grid,
         el('div', { class: 'row section' }, [
           el('button', { class: 'btn btn--primary', type: 'button', text: '应用外观（预览 diff）', on: { click: applyAppearance } }),
@@ -438,7 +588,8 @@ export default {
     }
 
     // ============================ 工具 ============================
-    /** {hex,alpha} → rgba()（前端只做合成，不解析 AARRGGBB）。 */
+    const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
+    /** {hex,alpha} → rgba()（后端已把 Rime 的 BGR 转成 #RRGGBB，这里只做合成）。 */
     function cssColor(c) {
       if (!c || typeof c.hex !== 'string' || !c.valid) return null;
       const h = c.hex.replace('#', '');
@@ -446,11 +597,15 @@ export default {
       const a = typeof c.alpha === 'number' ? c.alpha : 1;
       return `rgba(${r}, ${g}, ${b}, ${a})`;
     }
+    /** 取第一个有效颜色：候选缺失时按级回退（而不是一律灰），把回退链写成一次遍历。 */
+    function pickColor(...candidates) {
+      for (const c of candidates) { const s = cssColor(c); if (s) return s; }
+      return null;
+    }
     function layoutIndexOf(layouts, layout, orientation) {
       const hit = (layouts || []).find((l) => l.layout === layout && l.orientation === orientation);
-      return hit ? hit.index : 1; // 未知 → 默认 1（竖向/水平）
+      return hit ? hit.index : 1; // 未知 → 默认 1
     }
-    const layoutGlyph = (l) => (l.layout === 'stacked' ? '▭' : '▬') + (l.orientation === 'vertical' ? ' ⇅ 竖排' : ' ⇆ 横排');
 
     // 任务结束后刷新状态。
     // ★ install_or_update 成功时还要**作废并复检**上游结论：「⬆ 上游词库有新更新」是按

@@ -238,7 +238,6 @@ p { margin: 0 0 var(--space-2); }
 .grid { display: grid; gap: var(--space-4); }
 .grid--2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .grid--3 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
-.grid--4 { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .section { margin-bottom: var(--space-5); }
 .section.is-busy { opacity: .55; cursor: progress; }
 

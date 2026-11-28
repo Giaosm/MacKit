@@ -7,16 +7,17 @@
  *   - 不引入任何 YAML 库：`squirrel.yaml` 用「行式解析器」自研，只认
  *     顶层 `preset_color_schemes:`、2 空格缩进的方案键、4+ 空格缩进的字段；
  *     跳过注释行、剥离行内注释、剥离引号。
- *   - `normalizeColor` 是全项目唯一的色值解析函数；**8 位色值一律视为 AARRGGBB**
- *     （alpha 在前两位），6 位视为 RRGGBB（alpha=1）。
+ *   - `normalizeColor` 是全项目唯一的色值解析函数；Rime 的色值是 **BGR 顺序**，
+ *     8 位视为 AABBGGRR（alpha 在前两位），6 位视为 BBGGRR（alpha=1），内部统一转成 #RRGGBB。
  *   - `native` 只有 `name` 没有色值 → colors=null（前端用中性色兜底，不报错）。
- *   - 兜底链：squirrel.yaml → build/squirrel.yaml → 降级（22 款名称 + 无色值），**不报错**。
+ *   - 兜底链：**build/squirrel.yaml → squirrel.yaml → 内置 22 款（无色值）**，**不报错**。
+ *     优先 build 是因为那才是 Squirrel 运行时加载的部署产物（custom patch 已合并）。
  *   - 写 squirrel.custom.yaml 前不做自动备份（2026-09-16 起自动备份已移除，
  *     配置迁移走「备份中心」的 WebDAV 备份）。
  *   - `patch_yaml` 双语义：键已存在→原地替换该行；不存在→在 `patch:` 之后插入；
  *     无 `patch:`→先追加 `patch:` 再插入。
- *   - 皮肤 ID/名称的唯一事实源 = 本文件的 SKIN_IDS / SKIN_NAMES 常量表
- *     （两者顺序严格一一对应）。
+ *   - 皮肤列表以 squirrel.yaml 里实际存在的 `preset_color_schemes` 为准（含用户自加的
+ *     自定义皮肤），名称取各方案的 `name:` 字段；SKIN_IDS / SKIN_NAMES 只在解析不出时兜底。
  */
 
 import fs from 'node:fs';
@@ -48,7 +49,7 @@ const SCHEME_NAMES = Object.freeze([
   '智能ABC双拼', '拼音加加双拼', '紫光双拼',
 ]);
 
-/** 22 款皮肤 id */
+/** 兜底皮肤 id 表：squirrel.yaml 解析不出来（未部署 / 文件缺失）时用它撑住界面 */
 const SKIN_IDS = Object.freeze([
   'purity_of_form_custom', 'native', 'aqua', 'azure', 'luna',
   'ink', 'lost_temple', 'dark_temple', 'psionics', 'purity_of_form',
@@ -57,7 +58,7 @@ const SKIN_IDS = Object.freeze([
   'solarized_dark', 'retro_green', 'retro_orange',
 ]);
 /**
- * 22 款皮肤名称（顺序与 id 严格一一对应）。
+ * 兜底皮肤名称（顺序与 SKIN_IDS 严格一一对应），仅在解析不到 yaml `name:` 时使用。
  * 注：`星際我爭霸`（第 12 项）是历史遗留的错别字（应为"星際爭霸"），保留原样，
  * 以免与既有用户已见到的名称不一致。
  */
@@ -78,29 +79,50 @@ const LAYOUTS = Object.freeze([
   { index: 4, layout: 'linear', orientation: 'vertical', label: '横向候选 + 垂直文字' },
 ]);
 
-/** 关心的颜色字段 → SkinColors 键 */
+/**
+ * 关心的颜色字段 → SkinColors 键。
+ *
+ * ★ 2026-11-29 修（预览与实际不符的根因）：此前把 `text_color` 与 `candidate_text_color`
+ *   合并成同一个 `text` 键，`hilited_*` 同理。但 Squirrel 里它们是**不同区域**：
+ *     · text_color / hilited_text_color            → 输入区（拼音串）
+ *     · candidate_text_color                        → 未高亮的候选词
+ *     · hilited_candidate_text_color / back_color   → 当前选中的候选
+ *   合并后谁先命中谁赢，于是「ink / aqua 这类同时定义两组的皮肤」整套颜色错位，
+ *   预览看起来和实际打字完全不同。现在一个字段一个键，回退链交给前端按区域决定。
+ */
 const COLOR_FIELDS = Object.freeze({
-  text_color: 'text',
-  candidate_text_color: 'text',
   back_color: 'back',
-  candidate_back_color: 'back',
-  hilited_text_color: 'hilitedText',
-  hilited_candidate_text_color: 'hilitedText',
-  hilited_back_color: 'hilitedBack',
-  hilited_candidate_back_color: 'hilitedBack',
-  comment_text_color: 'comment',
-  hilited_comment_text_color: 'comment',
   border_color: 'border',
+  text_color: 'text',
+  hilited_text_color: 'hilitedText',
+  candidate_text_color: 'candidateText',
+  hilited_candidate_text_color: 'hilitedCandidateText',
+  hilited_back_color: 'hilitedBack',
+  hilited_candidate_back_color: 'hilitedCandidateBack',
+  comment_text_color: 'comment',
+  hilited_comment_text_color: 'hilitedComment',
+  label_color: 'label',
+  candidate_label_color: 'candidateLabel',
+  hilited_candidate_label_color: 'hilitedCandidateLabel',
 });
-/** 归一化优先级：每个 SkinColors 键的字段候选顺序（先命中者胜） */
-const RESOLVE_ORDER = Object.freeze([
-  ['text', ['text_color', 'candidate_text_color']],
-  ['back', ['back_color', 'candidate_back_color']],
-  ['hilitedText', ['hilited_text_color', 'hilited_candidate_text_color']],
-  ['hilitedBack', ['hilited_back_color', 'hilited_candidate_back_color']],
-  ['comment', ['comment_text_color', 'hilited_comment_text_color']],
-  ['border', ['border_color']],
-]);
+
+/**
+ * 非颜色字段 → meta 键。预览要「像」，光有颜色不够：
+ * 圆角、字号、编号格式、候选排列方式、边框厚度都直接决定观感。
+ */
+const META_FIELDS = Object.freeze({
+  corner_radius: 'cornerRadius',
+  border_height: 'borderHeight',
+  border_width: 'borderWidth',
+  font_point: 'fontPoint',
+  label_font_point: 'labelFontPoint',
+  font_face: 'fontFace',
+  candidate_format: 'candidateFormat',
+  candidate_list_layout: 'candidateListLayout',
+  inline_preedit: 'inlinePreedit',
+});
+/** meta 里按数字解析的键（其余按字符串 / 布尔） */
+const NUMERIC_META = new Set(['cornerRadius', 'borderHeight', 'borderWidth', 'fontPoint', 'labelFontPoint']);
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -151,12 +173,24 @@ function stripInlineComment(v) {
 
 /**
  * 归一化一个颜色字面量。
- *   - 6 位（`0x606060` / `#606060` / `606060`）→ `{hex:'#606060', alpha:1, valid:true}`
- *   - 8 位（`0xeeeceeee` / `#eeeceeee`）→ **AARRGGBB**：alpha=AA/255, hex=RRGGBB
+ *
+ * ★ 2026-11-29 重大修正：Rime / Squirrel 的颜色是 **BGR 顺序**（官方文档与 yaml 注释都写明
+ *   「24 位色值，16 进制，BGR 顺序」），不是 CSS 的 RGB。
+ *   此前按 RGB 直读，红蓝通道整个对调 —— 这就是「预览和实际打字完全不一样」的真正原因：
+ *     apathy 的 hilited_candidate_text_color: 0xEE6E00 实际是 #006EEE 天蓝（不是 #EE6E00 橙）
+ *     google 的 hilited_candidate_back_color: 0xCE7539 实际是 #3975CE 蓝（Google 蓝）
+ *   交叉验证：retro_orange（琥珀色）的 0x0093FF 按 BGR 是 #FF9300 琥珀，按 RGB 是蓝色 ——
+ *   皮肤名与 BGR 解释吻合，与 RGB 解释矛盾。
+ *
+ *   - 6 位（`0xAABBCC` 等）→ **BBGGRR**：内部转成 `#RRGGBB`、alpha=1
+ *   - 8 位（`0xcc000000` 等）→ **AABBGGRR**：alpha=AA/255，颜色部分按 BGR 转成 `#RRGGBB`
  *   - 无法识别 → `{hex:'#CCCCCC', alpha:1, valid:false}`
  * @param {string} raw
  * @returns {{hex:string, alpha:number, valid:boolean}}
  */
+/** Rime 的 BBGGRR 片段 → CSS 的 #RRGGBB（两边字节序相反）。 */
+const bgrToHex = (chunk) => `#${chunk.slice(4, 6)}${chunk.slice(2, 4)}${chunk.slice(0, 2)}`.toUpperCase();
+
 function normalizeColor(raw) {
   const INVALID = { hex: '#CCCCCC', alpha: 1, valid: false };
   if (raw === null || raw === undefined) return { ...INVALID };
@@ -169,10 +203,10 @@ function normalizeColor(raw) {
   if (digits === null) { m = /^([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(s); if (m) digits = m[1]; }
   if (digits === null) return { ...INVALID };
 
-  if (digits.length === 6) return { hex: `#${digits.toUpperCase()}`, alpha: 1, valid: true };
+  if (digits.length === 6) return { hex: bgrToHex(digits), alpha: 1, valid: true };
   if (digits.length === 8) {
     const alpha = Math.round((Number.parseInt(digits.slice(0, 2), 16) / 255) * 1000) / 1000;
-    return { hex: `#${digits.slice(2).toUpperCase()}`, alpha, valid: true };
+    return { hex: bgrToHex(digits.slice(2)), alpha, valid: true };
   }
   return { ...INVALID };
 }
@@ -182,11 +216,11 @@ function normalizeColor(raw) {
 // ---------------------------------------------------------------------------
 
 /**
- * 解析 squirrel.yaml 的 `preset_color_schemes:` 段，得到 id → { colors }。
+ * 解析 squirrel.yaml 的 `preset_color_schemes:` 段，得到 id → { colors, meta }。
  * ★ name 不再解析：唯一调用方 readSkins 一律用 SKIN_NAMES（本文件头注明的唯一事实源），
  *   解析出来的 name 是死数据（2026-09-19 删）。
  * @param {string} text
- * @returns {Map<string, {colors:(Object|null)}>}
+ * @returns {Map<string, {colors:(Object|null), meta:Object}>}
  */
 function parseSquirrelSchemes(text) {
   const map = new Map();
@@ -196,7 +230,11 @@ function parseSquirrelSchemes(text) {
 
   const flush = () => {
     if (!cur) return;
-    map.set(cur.id, { colors: resolveColors(cur.raw) });
+    map.set(cur.id, {
+      colors: resolveColors(cur.raw),
+      meta: resolveMeta(cur.metaRaw),
+      name: unquote(cur.nameRaw || ''),
+    });
     cur = null;
   };
 
@@ -217,50 +255,125 @@ function parseSquirrelSchemes(text) {
     const mField = /^ {4,}([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/.exec(line);
     if (mField) { if (cur) applyField(cur, mField[1], mField[2]); continue; }
     const mScheme = /^ {2}([A-Za-z0-9_]+):/.exec(line);
-    if (mScheme) { flush(); cur = { id: mScheme[1], raw: {} }; continue; }
+    if (mScheme) { flush(); cur = { id: mScheme[1], raw: {}, metaRaw: {}, nameRaw: '' }; continue; }
   }
   flush();
   return map;
 }
 
-/** 把一个颜色字段写入当前方案（name 不解析，见 parseSquirrelSchemes 注释）。 */
+/** 把一个字段写入当前方案（颜色 / meta / name 分开存）。 */
 function applyField(cur, key, rawValue) {
   const value = stripInlineComment(rawValue);
-  if (Object.prototype.hasOwnProperty.call(COLOR_FIELDS, key)) cur.raw[key] = value;
-}
-
-/** 由原始字段字典解析出 SkinColors（无色值则返回 null）。 */
-function resolveColors(raw) {
-  const out = {};
-  let any = false;
-  for (const [field, keys] of RESOLVE_ORDER) {
-    for (const k of keys) {
-      if (raw[k] !== undefined && raw[k] !== '') { out[field] = normalizeColor(raw[k]); any = true; break; }
-    }
-  }
-  return any ? out : null;
+  if (Object.prototype.hasOwnProperty.call(COLOR_FIELDS, key)) { cur.raw[key] = value; return; }
+  if (Object.prototype.hasOwnProperty.call(META_FIELDS, key)) { cur.metaRaw[key] = value; return; }
+  // name 决定列表里显示什么：自定义皮肤（如 purity_of_form_custom）只有 yaml 里那份名字
+  if (key === 'name') cur.nameRaw = value;
 }
 
 /**
- * 读取 22 款皮肤（兜底链：squirrel.yaml → build/squirrel.yaml → 降级），**永不抛错**。
- * @returns {{schemes:Array<{id:string,name:string,colors:Object|null,hasColors:boolean}>, source:'squirrel'|'build'|'degraded'}}
+ * 解析顶层 `style:` 段里的 2 空格子键（全局默认值）。
+ * 皮肤没写的字段继承这里 —— 不读它，预览就只能瞎猜（例如实际是 linear 却按 stacked 画）。
+ * @param {string} text
+ * @returns {Object} 形如 { corner_radius: '7', ... } 的原始字符串字典
+ */
+function parseStyleFields(text) {
+  const out = {};
+  let inStyle = false;
+  for (const raw of String(text == null ? '' : text).split(/\r?\n/)) {
+    const line = raw.replace(/\r$/, '');
+    if (!inStyle) {
+      if (/^style\s*:/.test(line)) inStyle = true;
+      continue;
+    }
+    if (!/^\s+\S/.test(line)) { if (/^\S/.test(line) && line.trim() !== '') break; continue; }
+    if (/^\s*#/.test(line)) continue;
+    const m = /^\s{2}([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(line);
+    if (m) out[m[1]] = stripInlineComment(m[2]);
+  }
+  return out;
+}
+
+/** 由原始字段字典解析出 SkinColors（无任何有效色值则返回 null）。 */
+function resolveColors(raw) {
+  const out = {};
+  for (const [field, key] of Object.entries(COLOR_FIELDS)) {
+    if (raw[field] === undefined || raw[field] === '') continue;
+    const c = normalizeColor(raw[field]);
+    if (c.valid) out[key] = c;   // 无效字面量不写入，留给前端按区域回退
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** 解析非颜色字段（圆角 / 字号 / 编号格式 / 排列）。缺省值交给前端决定。 */
+function resolveMeta(metaRaw) {
+  const out = {};
+  for (const [field, key] of Object.entries(META_FIELDS)) {
+    if (metaRaw[field] === undefined) continue;
+    const value = unquote(stripInlineComment(metaRaw[field]));
+    if (value === '') continue;
+    if (NUMERIC_META.has(key)) {
+      const n = Number.parseFloat(value);
+      if (Number.isFinite(n) && n >= 0) out[key] = n;
+    } else if (key === 'inlinePreedit') {
+      out[key] = /^(true|1|yes|on)$/i.test(value);
+    } else if (key === 'candidateFormat') {
+      // YAML 里的 \u2005（窄空格）在裸字符串里是字面量，转回真字符，前端才判断得对
+      out[key] = value.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCodePoint(Number.parseInt(h, 16)));
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** 内置名称表查名字（解析不到 name 时用）。 */
+function builtinName(id) {
+  const i = SKIN_IDS.indexOf(id);
+  return i >= 0 ? SKIN_NAMES[i] : id;
+}
+
+/**
+ * 读取皮肤列表（兜底链：**build/squirrel.yaml → squirrel.yaml → 内置 22 款**），**永不抛错**。
+ *
+ * ★ 2026-11-29 改为 build 优先：Squirrel 运行时加载的是部署产物 build/squirrel.yaml，
+ *   squirrel.custom.yaml 的 patch（如把 color_scheme 改成 apathy、把 stacked 改成 linear）
+ *   在部署时才合并进去。此前读源文件，于是「全局布局 / 圆角 / 字号」全是 patch 之前的旧值，
+ *   预览自然和实际输入法对不上。源文件只在没部署过时兜底。
+ *
+ * 同时**不再写死列表**：以文件里实际存在的 `preset_color_schemes` 为准（用户添加的自定义
+ * 皮肤如 purity_of_form_custom 以前根本进不了列表），name 取 yaml 的 `name:` 字段。
+ *
+ * @returns {{schemes:Array<{id:string,name:string,colors:Object|null,meta:Object,hasColors:boolean}>, source:'build'|'squirrel'|'degraded'}}
  */
 function readSkins() {
-  const tryParse = (file) => {
+  const pick = (file) => {
     const text = readTextSafe(file);
-    if (text === null) return null;
-    const m = parseSquirrelSchemes(text);
-    return m.size > 0 ? m : null;
+    return text === null ? null : text;
   };
-  let parsed = tryParse(paths.RIME_SQUIRREL);
-  let source = 'squirrel';
-  if (!parsed) { parsed = tryParse(paths.RIME_BUILD_SQUIRREL); source = 'build'; }
-  if (!parsed) { parsed = new Map(); source = 'degraded'; }
-  const schemes = SKIN_IDS.map((id, i) => {
-    const hit = parsed.get(id);
-    const colors = hit && hit.colors ? hit.colors : null;
-    return { id, name: SKIN_NAMES[i], colors, hasColors: !!colors };
-  });
+  let text = pick(paths.RIME_BUILD_SQUIRREL);
+  let source = 'build';
+  if (text === null) { text = pick(paths.RIME_SQUIRREL); source = 'squirrel'; }
+
+  const parsed = text === null ? new Map() : parseSquirrelSchemes(text);
+  const globalMeta = text === null ? {} : resolveMeta(parseStyleFields(text));
+
+  if (parsed.size === 0) {
+    return {
+      schemes: SKIN_IDS.map((id, i) => ({
+        id, name: SKIN_NAMES[i], colors: null, meta: globalMeta, hasColors: false,
+      })),
+      source: text === null ? 'degraded' : source,
+    };
+  }
+
+  const schemes = [...parsed.entries()].map(([id, hit]) => ({
+    id,
+    name: hit.name || builtinName(id),
+    colors: hit.colors,
+    // 皮肤自己写的覆盖全局（与 Squirrel 的继承语义一致）
+    meta: { ...globalMeta, ...hit.meta },
+    hasColors: !!hit.colors,
+  }));
   return { schemes, source };
 }
 
@@ -484,8 +597,12 @@ function resolveScheme(raw, fallbackDefault) {
 function pickAppearance(params) {
   const skin = String(params.skin == null ? '' : params.skin).trim();
   // skin 会被 patchYaml 直接拼进 YAML 的**值位**（`style/color_scheme: <skin>`），
-  // 带换行即可注入任意配置行 → 必须对照 SKIN_IDS 白名单，不能只 trim。
-  if (skin && !SKIN_IDS.includes(skin)) throw new AppError(ERR.PARSE_FAILED, `无效皮肤名：${skin}`);
+  // 带换行即可注入任意配置行 → 先用字符集regexp挡注入，再确认是文件里真实存在的皮肤
+  // （2026-11-29：列表不再写死，用户自加的 scheme 也要能选，所以从「对照 SKIN_IDS」改为「对照解析结果」）
+  if (skin) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(skin)) throw new AppError(ERR.PARSE_FAILED, `无效皮肤名：${skin}`);
+    if (!readSkins().schemes.some((s) => s.id === skin)) throw new AppError(ERR.PARSE_FAILED, `未知皮肤：${skin}`);
+  }
   const layoutDef = LAYOUTS.find((l) => l.index === Number.parseInt(String(params.layout == null ? '' : params.layout), 10)) || null;
   return { skin, layoutDef };
 }
