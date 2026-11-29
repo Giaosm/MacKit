@@ -6,24 +6,13 @@
  * 2026-10-08 的「升级漏报」两次事故都出在这里。抽出来后 `test/cask-version.test.js`
  * 可以对纯函数直接断言，不必为了验一条比较规则去起整个 brew 模块。
  *
- * 依赖注入：通道策略由调用方传入（brew.js 的 brewPolicy），本文件只保留一个按目标主机判的
- * 兜底实现，避免把「配置从哪读」也一并搬进来（那会让这个文件依赖 store 与用户配置）。
+ * ★ 2026-11-30：不再有「通道策略」注入。出网由系统层 TUN 决定（exec 统一摘掉代理变量），
+ *   这些探测就只是普通的一次 curl。
  */
 import path from 'node:path';
 
 import * as exec from './exec.js';
-import { bareChannel, policyForHost, policyForUrl, resolvePolicy } from './netpolicy.js';
 import { compare, samePrefix, sameVersion, segments } from './version.js';
-
-/**
- * 兜底通道策略：URL 按主机名、裸字符串按主机判，再套 brew 模块档位。
- * @param {string} target URL 或主机名
- * @returns {'proxy_first'|'direct_first'}
- */
-export function defaultPolicy(target) {
-  const auto = typeof target === 'string' && /[:/]/.test(target) ? policyForUrl(target) : policyForHost(target);
-  return resolvePolicy(auto);
-}
 
 /** 上游版本探测的缓存 TTL：成功 6h。 */
 export const UPSTREAM_TTL_MS = 6 * 60 * 60 * 1000;
@@ -225,10 +214,9 @@ export function sameAsCask(appShort, appBuild, caskVer) {
  * ★ 用 GitHub 的 `releases/latest` **302 重定向**取 tag，不走 API —— 不需要 token、没有
  *   60 次/小时的速率限制（本项目此前正是被 API 限流挡住过），且一次往返就够（不 -L 跟随，只读 location）。
  * @param {string} repo 'owner/repo'
- * @param {(target:string) => 'proxy_first'|'direct_first'} [policy] 通道策略（缺省按主机判）
  * @returns {Promise<string|null>} 形如 'v2.5.5'
  */
-export async function probeUpstreamTag(repo, policy = defaultPolicy) {
+export async function probeUpstreamTag(repo) {
   if (!repo) return null;
   const key = repo.toLowerCase();
   const hit = upstreamCache.get(key);
@@ -240,7 +228,7 @@ export async function probeUpstreamTag(repo, policy = defaultPolicy) {
   try {
     const res = await exec.run('curl',
       ['-s', '-I', '--max-time', '15', `https://github.com/${repo}/releases/latest`],
-      { channel: bareChannel(policy('github.com')), noMirror: true, timeoutMs: 20_000 });
+      { noMirror: true, timeoutMs: 20_000 });
     const m = /^location:\s*\S*\/releases\/tag\/([^\s]+)/im.exec(res.stdout || '');
     if (m) tag = decodeURIComponent(m[1].trim());
   } catch { /* 探测失败不影响主列表 */ }
@@ -299,16 +287,12 @@ export function appcastLatestVersion(xml) {
  * 探应用更新源（appcast）里的最新稳定版。缓存与 {@link probeUpstreamTag} 共用
  * （成功 6h / 失败 10min），key 加 `appcast:` 前缀避免撞车。
  *
- * ★ 通道不能只看 feed 的主机（2026-10-08 实测）：`inputsource.pro/stable/appcast.xml` 直连返回的
- *   307 指向 **GitHub release 资产**，而那条腿在国内直连不通 —— 按主机判会走「直连优先」，
- *   于是先白等满 `--max-time` 才换通道（实测让整次「重查可更新项」从 3s 涨到 23s）。
- *   所以先用一次很轻的 HEAD 解析跳转目标，按**最终主机**选通道；HEAD 失败或无 location 时
- *   退回按原主机判。
+ * ★ 通道不在这里决定（2026-11-30）：原先会先 HEAD 看跳转到哪个主机、再按主机选「代理/直连」，
+ *   那是为了让 307 → GitHub 资产那条腿能换到代理。现在出网由 TUN 分流，一次 -L 直接取就行。
  * @param {string|null} feedUrl
- * @param {(target:string) => 'proxy_first'|'direct_first'} [policy] 通道策略（缺省按主机判）
  * @returns {Promise<string|null>} 形如 '2.13.1'
  */
-export async function probeAppcastLatest(feedUrl, policy = defaultPolicy) {
+export async function probeAppcastLatest(feedUrl) {
   if (!feedUrl) return null;
   const key = `appcast:${feedUrl}`;
   const hit = upstreamCache.get(key);
@@ -318,16 +302,7 @@ export async function probeAppcastLatest(feedUrl, policy = defaultPolicy) {
   }
   let tag = null;
   try {
-    // ① 先看跳到哪（HEAD 很轻；不 -L，只读 location 头）
-    let p = policy(feedUrl);
-    try {
-      const head = await exec.run('curl', ['-s', '-I', '--max-time', '8', feedUrl],
-        { noMirror: true, timeoutMs: 12_000, channel: bareChannel(p) });
-      const loc = /^location:\s*(\S+)/im.exec(head.stdout || '');
-      if (loc) p = policy(loc[1].trim());
-    } catch { /* HEAD 失败 → 就用按原主机判的策略 */ }
-    // ② 按最终目标选通道取正文（仍留「走不通自动换另一条」的兜底）
-    const res = await exec.runWithChannel(p, '探测应用更新源', 'curl',
+    const res = await exec.run('curl',
       ['-fsSL', '--compressed', '--max-time', '20', feedUrl],
       { noMirror: true, timeoutMs: 45_000 });
     if (res.code === 0) tag = appcastLatestVersion(res.stdout);

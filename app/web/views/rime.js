@@ -19,11 +19,10 @@
  *     结论行常驻展示；「更新」按钮只在上游明确有新版本时可点，未安装时是「安装」。
  *   - 色值一律用服务端归一化的 {hex, alpha}；前端**只做 rgba() 合成**，不重复解析 AARRGGBB。
  *   - hasColors=false（native）→ colors=null → 中性色兜底，不报错、不丢卡。
- *   - 输入方案无切换入口（2026-09-16 删除，F4 选单由 Rime 记住选择）；当前方案在状态卡只读展示。联网固定代理优先。
+ *   - 输入方案无切换入口（2026-09-16 删除，F4 选单由 Rime 记住选择）；当前方案在状态卡只读展示。
  */
 
-// 联网通道：调用方可显式传 params.channel 覆盖；否则由模块档位（顶部下拉）决定，
-// 自动档下的策略是「代理优先」（Rime 的联网目标基本都在 GitHub）。失败会自动降级到另一条通道。
+// 联网：2026-11-30 起不再有通道概念（出网由系统层 TUN 分流），本页只负责触发任务。
 const SOURCE_LABEL = { squirrel: 'squirrel.yaml', build: 'build/squirrel.yaml', degraded: '降级（仅名称）' };
 
 /** 缩略图共用底：棋盘格表示「候选窗浮在桌面之上」，半透明皮肤（alpha<1）能看出叠色 */
@@ -110,7 +109,7 @@ export default {
       head.append(
         el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '词库 · 方案 · 语法模型 · 外观' })]),
         el('div', { class: 'row' }, [
-          // 通道已统一到顶栏（全局一个）；本模块的目标基本在 GitHub，auto 档下自然是代理优先。
+          // 联网无通道可选：出网由系统层 TUN 分流。
           el('button', { class: 'btn', type: 'button', text: '⟳ 重新检测', on: { click: load } }),
         ]),
       );

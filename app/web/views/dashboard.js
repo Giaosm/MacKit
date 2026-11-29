@@ -35,7 +35,7 @@ export default {
     const head = el('div', { class: 'view-head' }, [
       el('div', {}, [el('h1', { text: '总览' }), el('div', { class: 'muted', text: '环境体检' })]),
       el('div', { class: 'row' }, [
-        // 通道已统一到顶栏（全局一个）；环境体检仍同时探测直连与代理，不受它影响。
+        // 环境体检为单路探测（出网由系统层 TUN 分流，不再有通道开关）。
         envCheckedAt,
         envBtn,
         updBtn,
@@ -61,16 +61,24 @@ export default {
       if (bm.lastError) return el('div', { class: 'warn-box', text: `${at} · ⚠ 上次同步失败：${bm.lastError}` });
       return el('div', { class: 'muted', text: bm.stale ? `${at}（已过期，可在 Homebrew 管家点「重查可更新项」同步）` : at });
     }
-    function netRows(label, p) {
-      const rows = [[`${label}连通`, p && p.ok ? '🟢 正常' : '🔴 不可达']];
-      if (p && p.ok) rows.push([`${label}出口 IP`, [p.ip || 'IP 信息获取失败', p.location ? ` · ${p.location}` : ''].join('')]);
+    /**
+     * 网络体检的行（单路）。
+     * 出网由 Shadowrocket 的 TUN 在内核层分流，所以只探一次实际出口 —— 不再分「直连 / 代理」
+     * 两条通道（那两条在 TUN 下本是同一条，且分流规则会让「两个 IP 相同」稳定误报）。
+     */
+    function netRows(n) {
+      const rows = [['网络', n && n.ok ? '🟢 正常' : '🔴 不可达']];
+      if (n && n.ok) {
+        rows.push(['出口 IP', [n.ip || 'IP 信息获取失败', n.location ? ` · ${n.location}` : ''].join('')]);
+        rows.push(['境外可达', n.overseas ? '🟢 是' : '🔴 否']);
+      }
       return rows;
     }
 
     function render(e) {
       e = e || {};   // API 返回 undefined 时不能整卡抛错（会被 emit 的 try/catch 吞掉，页面永久停在「正在体检…」）
       grid.innerHTML = '';
-      const b = e.brew || {}, n = e.network || {}, sh = e.shell || {}, rm = e.rime || {}, g = e.git || {}, m = e.mirror || {}, pp = e.proxyPorts || {};
+      const b = e.brew || {}, n = e.network || {}, sh = e.shell || {}, rm = e.rime || {}, g = e.git || {}, m = e.mirror || {}, cf = e.configFile || {};
       envCheckedAt.textContent = e.checkedAt ? `环境体检 ${ctx.fmtTime(e.checkedAt)}` : '';
 
       // Homebrew
@@ -97,31 +105,16 @@ export default {
 
       // 网络
       grid.append(ui.card('网络', el('div', {}, [
-        ui.statGrid([...netRows('直连', n.direct), ...netRows('代理', n.proxy)], { min: 200 }),
-        // 两通道用的是不同回显（国内 / 境外），IP 还相同就说明代理没把流量送出去
-        n.proxy && n.proxy.sameAsDirect
-          ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '两个出口 IP 相同：这条「代理」实际没把流量送出去。常见原因：客户端没选节点、规则把该域名分流成直连、或只开了 TUN 却没接管流量。' })
+        ui.statGrid(netRows(n), { min: 200 }),
+        n.ok && !n.overseas
+          ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '基础网络正常，但访问不了境外站点：多半是代理（如 Shadowrocket 的 TUN）没开或节点没选。' })
           : null,
-        n.allFailed ? el('div', { class: 'err-box', style: 'margin-top:8px', text: '直连与代理均不可用，请检查网络或代理端口配置。' }) : null,
       ].filter(Boolean)), { light: lightOf(n.status) }));
 
-      // Shell / 别名
-      const aliasOk = sh.aliasPresent && sh.aliasMatchesExpected;
-      const aliasText = !sh.aliasPresent ? '未设置' : (sh.aliasMatchesExpected ? '已配置且与期望一致' : '已有自定义别名，与期望格式不一致');
-      const shellRows = el('div', {}, [
-        ui.statGrid([
-          ['Shell', `${sh.kind || 'unknown'} · ${sh.rcFile || '未识别'}`],
-          ['proxy 别名', aliasOk ? '🟢 ' + aliasText : '🟡 ' + aliasText],
-        ], { min: 200 }),
-        sh.aliasPresent && !sh.aliasMatchesExpected
-          ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '检测到 rc 文件中已有自定义 proxy/unproxy 别名（格式与本应用期望不同）。请前往「系统初始化」查看并排 diff 后三选一处理，本应用不会盲目追加。' })
-          : null,
-        sh.aliasPresent && !sh.aliasMatchesExpected
-          ? el('button', { class: 'btn btn--sm', type: 'button', style: 'margin-top:8px', text: '前往系统初始化 →', on: { click: () => ctx.navigate('#/sysinit') } })
-          : null,
-      ].filter(Boolean));
-      const shellLight = sh.kind === 'unknown' ? 'warn' : ((sh.aliasPresent && sh.aliasMatchesExpected) ? lightOf(sh.status) : 'warn');
-      grid.append(ui.card('Shell', shellRows, { light: shellLight }));
+      // Shell（只报位置；本应用不再写 / 检查 proxy 别名）
+      grid.append(ui.card('Shell', ui.statGrid([
+        ['Shell', `${sh.kind || 'unknown'} · ${sh.rcFile || '未识别'}`],
+      ], { min: 200 }), { light: lightOf(sh.status) }));
 
       // Rime
       grid.append(ui.card('Rime', el('div', {}, [
@@ -141,13 +134,12 @@ export default {
         ['凭据', g.tokenExists ? '已存在' : '缺失'],
       ], { min: 200 }), { light: lightOf(g.status) }));
 
-      // 镜像源 / 代理
-      grid.append(ui.card('镜像源 / 代理', el('div', {}, [
+      // 镜像源（端口不再展示：出网由系统层 TUN 分流，MacKit 不读也不用代理端口）
+      grid.append(ui.card('镜像源', el('div', {}, [
         ui.statGrid([
           ['镜像源', m.label || m.id || '—'],
-          ['代理端口', `${pp.http || '—'} (HTTP) / ${pp.socks5 || '—'} (SOCKS5)`],
         ], { min: 200 }),
-        ui.detailLines([['配置文件', pp.configPath || '—']]),
+        ui.detailLines([['配置文件', cf.path || '—']]),
       ]), { light: lightOf(m.status) }));
 
     }

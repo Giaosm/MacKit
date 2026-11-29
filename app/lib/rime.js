@@ -24,7 +24,6 @@ import fs from 'node:fs';
 import * as paths from './paths.js';
 import * as env from './env.js';
 import * as exec from './exec.js';
-import { resolvePolicy } from './netpolicy.js';
 import { parseRimeAppearance } from './rime-appearance.js';
 
 const { ERR, AppError } = exec;
@@ -517,23 +516,18 @@ function parseDictVersion(text) {
 // ---------------------------------------------------------------------------
 
 /**
- * 本次联网的通道策略（2026-09-22：改为「模块档位 + 按主机自动」）。
- *   · params.channel 显式给 proxy / direct → 按其执行（显式优先，与 Homebrew 逐项按钮同口径）
- *   · 否则交给模块档位（Rime 页顶部的下拉）；auto 档的自动策略是「代理优先」——Rime 的联网目标
- *     （plum / 语法模型 / 皮肤）基本都在 GitHub。
+ * 联网执行（统一超时与逐行日志）。通道由系统层 TUN 分流决定，这里不再选路；
+ * `desc` 只用于失败时报错。
  */
-const netPolicy = (p) => {
-  const explicit = { direct: 'direct_first', proxy: 'proxy_first' }[String((p && p.channel) || '')];
-  return explicit || resolvePolicy('proxy_first');
-};
-/** 走网络通道执行（通道由 netPolicy 决定；失败自动降级另一条）。 */
 async function runNet(ctx, desc, bin, args, extra = {}) {
-  const res = await ctx.exec.runWithChannel(netPolicy(ctx.params), desc, bin, args, {
+  const res = await ctx.exec.run(bin, args, {
     timeoutMs: NET_TIMEOUT,
     onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
     ...extra,
   });
-  ctx.setChannel(res.channel);
+  if (res.code !== 0) {
+    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
+  }
   return res;
 }
 
@@ -559,14 +553,10 @@ async function ensurePlum(ctx) {
 /** 调用 plum 的 rime-install（等价 `cd $PLUM_DIR; rime_dir=$RIME_DIR bash rime-install <recipe>`）。 */
 async function runRimeInstall(ctx, recipe) {
   ctx.log('info', `rime-install ${recipe}`);
-  const res = await ctx.exec.runWithChannel(netPolicy(ctx.params), 'rime-install', `${paths.PLUM_DIR}/rime-install`, [recipe], {
+  return runNet(ctx, 'rime-install', `${paths.PLUM_DIR}/rime-install`, [recipe], {
     cwd: paths.PLUM_DIR,
     env: { rime_dir: paths.RIME_DIR },
-    timeoutMs: NET_TIMEOUT,
-    onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
   });
-  ctx.setChannel(res.channel);
-  return res;
 }
 
 /** deploy_rime：存在可执行则 `Squirrel --reload`，否则提示手动重新部署。 */
@@ -1058,7 +1048,7 @@ async function queryUpstream() {
   const localSyncedAt = localDictMtime();
   const results = await Promise.all(RIME_ICE_DICT_ATOMS.map(async (url) => {
     try {
-      const res = await exec.runWithChannel(netPolicy({}), '拉取上游词库提交记录', 'curl',
+      const res = await exec.run('curl',
         ['-fsSL', '--max-time', '30', url], { timeoutMs: 45_000 });
       if (res.code === 0) return parseAtomLatest(res.stdout);
       return null;
@@ -1088,7 +1078,7 @@ async function queryUpstream() {
  */
 async function fetchGrammarRemote() {
   try {
-    const res = await exec.runWithChannel(netPolicy({}), '检测万象模型版本', 'curl',
+    const res = await exec.run('curl',
       ['-fsSL', '--max-time', '30', '-H', 'Accept: application/vnd.github+json', GRAMMAR_RELEASE_API],
       { timeoutMs: 45_000 });
     if (res.code === 0) {
@@ -1100,7 +1090,7 @@ async function fetchGrammarRemote() {
   } catch { /* 落到 ② */ }
 
   try {
-    const res = await exec.runWithChannel(netPolicy({}), '检测万象模型版本', 'curl',
+    const res = await exec.run('curl',
       ['-sSIL', '--max-time', '30', GRAMMAR_MODEL_URL], { timeoutMs: 45_000 });
     if (res.code === 0) {
       const m = /content-length:\s*(\d+)/i.exec(res.stdout || '');

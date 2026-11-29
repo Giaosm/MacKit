@@ -11,8 +11,8 @@ macOS 日常维护工具箱 —— 把零碎的维护操作收拢到一个本地
 | 模块 | 用途 |
 | --- | --- |
 | **总览** | 一键体检：Homebrew / Git / Rime / 代理等环境状态一览；旁边还有 **MacKit 自身更新** 按钮（有新版本时高亮） |
-| **Homebrew 管家** | 列出可升级的软件包并逐项选择「代理 / 直连」升级；搜索并安装 Formula（命令行工具 / 库）与 Cask 应用；卸载 formula / cask / tap；本机没装 Homebrew 时可一键安装 |
-| **系统初始化** | 把代理别名写进 shell 配置、设置 Git 全局项、把 GitHub Token 存进 macOS 钥匙串、配置代理端口 |
+| **Homebrew 管家** | 列出可升级的软件包并逐项升级；搜索并安装 Formula（命令行工具 / 库）与 Cask 应用；卸载 formula / cask / tap；本机没装 Homebrew 时可一键安装 |
+| **系统初始化** | 设置 Git 全局项、把 GitHub Token 存进 macOS 钥匙串 |
 | **Rime 输入法** | 安装 / 更新 rime-ice 词库，切换皮肤与布局，启用万象语法模型，写入配置 |
 | **应用解隔离** | 批量去掉 App 上的 quarantine 属性（解决"打不开 / 已损坏"） |
 | **备份中心** | 把上述配置备份到你的 WebDAV 服务器（NAS），换机器时一键恢复 |
@@ -143,13 +143,14 @@ git pull --ff-only                      # 只做快进合并
 
 下面这些是功能写入的、不是安装产物，脚本不会碰，按需自行清理：
 
-- shell 配置里的别名与 `brew shellenv`（`~/.zshrc` / `~/.zprofile` / `~/.bash_profile`）
+- shell 配置里的 `brew shellenv`（`~/.zprofile` / `~/.bash_profile`；本应用不再写 proxy 别名）
 - macOS 钥匙串里的 GitHub 凭据（钥匙串访问 → 搜 `github.com`）
-- `~/.brewgo_config`（代理端口 / 镜像源，与旧脚本共用）
+- `~/.brewgo_config`（镜像源；与旧脚本共用，端口字段已不再被 MacKit 读取）
 
 ## 说明
 
 - 端口默认 `18080`。若被占用会自动往后顺延，实际端口显示在启动日志里。
+- MacKit **不管网络路由**：它调用的 `brew` / `git` / `curl` 一律不带代理变量启动（宿主环境里的 `http_proxy` 等也会被摘掉），走不走外网、走哪个节点完全交给系统层（如 Shadowrocket 的 TUN / 增强模式）。想让下载更快请换**镜像源**，那是换下载源，与路由无关。
 - 部分操作需要授权：安装 Homebrew 会要求管理员密码（通过系统弹窗输入，密码不落盘、不写日志）；修改 `~/Library/Rime` 下的配置、去除系统 App 的隔离属性也可能需要管理员权限。
 - 涉及删除或覆盖的操作（卸载软件包、覆盖别名、覆盖配置等）一律有二次确认。
 - 应用图标由 `tools/make-icon.mjs` 用代码画出来（零依赖，不需要任何设计工具），想换配色或形状改几个常量重跑即可，用法见该文件头部注释。

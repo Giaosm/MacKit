@@ -56,7 +56,6 @@ const VIEW_MODULES = Object.fromEntries(
 const $ = (id) => document.getElementById(id);
 const dom = {
   nav: $('nav'), main: $('main'),
-  channelSel: $('globalChannel'),
   serviceStatus: $('serviceStatus'), serviceText: $('serviceText'),
   btnShutdown: $('btnShutdown'),
   historyList: $('historyList'), btnHistoryRefresh: $('btnHistoryRefresh'),
@@ -285,49 +284,10 @@ const detailLines = (items) => el('div', { class: 'detail-lines' }, (items || []
   el('span', { class: 'mono' }, [asText(v)]),
 ])));
 
-// ============================== 全局网络通道 ==============================
-/**
- * 顶部栏的「通道」下拉：**全局一个**，所有模块共用（2026-11-26 由「每模块一个」收敛而来 ——
- * 同一个开关在多个页面各调一遍没有意义，还容易漏配成死设置）。选中即保存生效。
- *
- * 档位语义（浏览器端无法 import node 模块，**下拉文案只在这一处**；语义的完整说明在后端
- * lib/netpolicy.js 的文件头。若那边档位取值有变，这里要跟着改）：
- *   auto         → 按目标主机自动：走 GitHub 的代理优先（含 brew 官方源 formulae.brew.sh），其余直连优先
- *   proxy_first  → 优先代理（走不通自动降级直连）
- *   direct_first → 优先直连（走不通自动降级代理）
- *
- * ★ Homebrew 的**逐项升级 / 安装**仍严格按用户在每一项上点的「代理 / 直连」按钮执行，不受本开关影响。
- */
-const CHANNEL_OPTIONS = Object.freeze([
-  ['auto', '自动（按目标）'],
-  ['proxy_first', '优先代理'],
-  ['direct_first', '优先直连'],
-]);
-const CHANNEL_HINT = '所有模块联网时优先走哪条通道（选中即保存）；首选走不通会自动换另一条。';
-
-function initGlobalChannel() {
-  const sel = dom.channelSel;
-  if (!sel) return;
-  sel.title = CHANNEL_HINT;
-  for (const [v, t] of CHANNEL_OPTIONS) sel.append(el('option', { value: v, text: t }));
-
-  api('GET', '/api/config').then((cfg) => {
-    const v = (cfg && cfg.mackit && cfg.mackit.channel) || 'auto';
-    sel.value = CHANNEL_OPTIONS.some(([x]) => x === v) ? v : 'auto';
-  }).catch(() => { /* 读不到就保持 auto，不打断页面 */ });
-
-  sel.addEventListener('change', async () => {
-    const v = sel.value;
-    const text = (CHANNEL_OPTIONS.find(([x]) => x === v) || [])[1] || v;
-    sel.disabled = true;
-    try {
-      await api('PUT', '/api/config', { channel: v });
-      toast('ok', `网络通道已设为「${text}」（所有模块生效）`);
-    } catch (err) {
-      toast('warn', `通道保存失败：${(err && err.message) || err}`);
-    } finally { sel.disabled = false; }
-  });
-}
+// ============================== 网络 ==============================
+// 2026-11-30：顶部「通道」下拉与整套代理 / 直连策略已移除 —— 本机出网由 Shadowrocket 的
+// TUN（增强模式）在内核层分流，后端 exec 层也统一摘掉了宿主代理变量（exec.stripProxyEnv）。
+// MacKit 不再有任何「走哪条通道」的开关。
 
 function card(title, content, { light = null, extra = null } = {}) {
   const head = el('div', { class: 'card__head' }, [el('div', { class: 'card__title' }, [light ? statusLight(light) : null, title])]);
@@ -924,7 +884,6 @@ async function recoverTasks() {
 
 function boot() {
   buildNav();
-  initGlobalChannel();
   dom.btnLogToggle.addEventListener('click', () => {
     const collapsed = dom.logDrawer.classList.toggle('logdrawer--collapsed');
     dom.btnLogToggle.setAttribute('aria-expanded', String(!collapsed));

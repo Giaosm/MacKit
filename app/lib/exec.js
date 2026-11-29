@@ -4,7 +4,8 @@
  *   - 一律 spawn(bin, argsArray, { shell:false })：绝不启用 shell 选项、绝不拼接命令行字符串
  *   - 命令白名单：brew / git / xattr / security / osascript / curl / node / npm / pnpm / ps / lsof / tar
  *     （+ 绝对路径的 Squirrel）
- *   - 环境变量注入：代理（channel）与 Homebrew 镜像源；PATH 完全固定（不继承宿主）
+ *   - 环境变量注入：只注入 Homebrew 镜像源；PATH 完全固定（不继承宿主），
+ *     并**统一摘掉**宿主的 http(s)_proxy / all_proxy（出网交给系统层 TUN，见 stripProxyEnv）
  *   - 流式 stdout/stderr 逐行回调、超时、AbortSignal 取消（SIGTERM→3s→SIGKILL）
  *   - osascript 管理员授权封装（退出码 -128 = 用户取消）
  *
@@ -36,8 +37,8 @@ export const ERR = Object.freeze({
   FORBIDDEN: 'FORBIDDEN',
   /**
    * 步骤**主动跳过**（不是失败）：runner 见到它会把该步记为 `skip`，任务整体不受影响。
-   * 典型用法：「一键更新」里重下索引只是附加收益，失败不该让整个任务变红；逐项升级遇到
-   * 未指定通道的项也走这里。★ 2026-09-25 之前这个码只是 brew.js 里到处硬写的字面量
+   * 典型用法：「一键更新」里重下索引只是附加收益，失败不该让整个任务变红；名称不合法的
+   * 待升级项也走这里。★ 2026-09-25 之前这个码只是 brew.js 里到处硬写的字面量
    * 'SKIP'，runner 也按字面量判 —— 三处靠字符串隐式耦合，这里收编为正式错误码。
    */
   SKIP: 'SKIP',
@@ -284,45 +285,34 @@ function resolveBin(name) {
 // ---------------------------------------------------------------------------
 
 /**
- * 读取 brewgo 配置（端口 / 镜像）；读取失败时回落到安全默认值。
- * @returns {{httpPort:number, socksPort:number, mirror:string}}
+ * 读取 brewgo 配置里的镜像源；读取失败时回落到官方源。
+ * 端口已不再读取（本机出网由 Shadowrocket 的 TUN 接管，见 stripProxyEnv）。
+ * @returns {{mirror:string}}
  */
 function safeConfig() {
   try {
-    const c = store.readBrewgo();
-    return { httpPort: c.httpPort, socksPort: c.socksPort, mirror: c.mirror };
+    return { mirror: store.readBrewgo().mirror };
   } catch {
-    return { httpPort: 7897, socksPort: 7897, mirror: 'official' };
+    return { mirror: 'official' };
   }
 }
 
 /**
- * 注入代理环境变量（只写小写三键 http_proxy / https_proxy / all_proxy）。
+ * 摘掉全部代理环境变量（大小写不敏感）。
  *
- * ★ 大小写清理（2026-09-20 教训）：buildEnv 会整体继承 process.env，而 libcurl/git 既认
- *   小写也认**大写**的 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY。此前只删小写键，宿主的
- *   大写代理变量会原样漏进「直连」子进程 —— 名义直连，实际仍走代理。因此：
- *     · `direct`：把 http(s)_proxy / all_proxy / no_proxy **大小写不敏感**全部删除；
- *     · `proxy`：先做同样的清理（删大写 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY 与
- *       no_proxy/NO_PROXY），再写入小写三键 —— 让配置的通道成为唯一权威，
- *       且 NO_PROXY 不能悄悄把某些主机排除在代理之外。
- *   注意：`opts.env` 的显式覆盖发生在本函数之后（buildEnv 里 applyProxyEnv → env 合并），
- *   所以调用方**有意**注入大写 HTTP_PROXY/HTTPS_PROXY 时，其注入不受本函数影响。
+ * ★ 不再「按通道注入」，只做清理。为什么清理还是必须的：buildEnv 会整体继承 process.env，
+ *   而 libcurl / git 既认小写也认**大写**的 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY。本机流量
+ *   已由 Shadowrocket（TUN / 增强模式）在内核层分流，宿主环境里残留的 http_proxy 漏进子进程
+ *   就变成「再叠一层本地代理」——端口一旦对不上（例如写 7897 而实际是 1082），命令直接失败。
+ *
+ *   所以 MacKit 的子进程一律以「无代理变量」启动：出不出网、走哪条路由，全交给 TUN。
+ *   注意：`opts.env` 的显式覆盖发生在本函数之后（buildEnv 里先 strip → 再合并 opts.env），
+ *   调用方**有意**注入代理变量时仍不受影响。
  * @param {Record<string,string|undefined>} env
- * @param {'direct'|'proxy'} channel
- * @param {{httpPort:number,socksPort:number}} cfg
  */
-export function applyProxyEnv(env, channel, cfg) {
-  // 大小写不敏感地摘掉全部代理相关键（http_proxy/https_proxy/all_proxy/no_proxy 各自的大小写形态）
+export function stripProxyEnv(env) {
   for (const k of Object.keys(env)) {
     if (/^(https?_proxy|all_proxy|no_proxy)$/i.test(k)) delete env[k];
-  }
-  if (channel === 'proxy') {
-    const host = paths.PROXY_HOST;
-    const httpUrl = `http://${host}:${cfg.httpPort}`;
-    env.http_proxy = httpUrl;
-    env.https_proxy = httpUrl;
-    env.all_proxy = `socks5://${host}:${cfg.socksPort}`;
   }
 }
 
@@ -385,7 +375,7 @@ function applyMirrorEnv(env, mirror) {
 
 /**
  * 构造子进程环境变量。
- * @param {{env?:Record<string,string>, channel?:('direct'|'proxy'), mirror?:string, noMirror?:boolean}} opts
+ * @param {{env?:Record<string,string>, mirror?:string, noMirror?:boolean}} opts
  * @returns {Record<string,string>}
  */
 function buildEnv(opts) {
@@ -425,11 +415,8 @@ function buildEnv(opts) {
     if (!opts.noMirror) {
       applyMirrorEnv(env, opts.mirror || cfg.mirror);
     }
-    // 代理通道：缺省按「直连」处理 —— 显式删除宿主可能存在的代理变量。
-    // 不能因为调用方没传 channel 就把宿主的 http_proxy 悄悄带进子进程：那样
-    // 「直连 / 代理」两种语义就只对显式传 channel 的调用成立（历史上卸载 / cleanup /
-    // git 读取等未传 channel 的路径确实会继承宿主代理）。
-    applyProxyEnv(env, opts.channel === 'proxy' ? 'proxy' : 'direct', cfg);
+    // 一律清掉宿主代理变量：出网交给系统层（Shadowrocket TUN），本层不再注入任何代理。
+    stripProxyEnv(env);
   }
   // 显式追加的环境变量优先级最高
   if (opts.env) {
@@ -445,10 +432,7 @@ function buildEnv(opts) {
 // 子进程执行
 // ---------------------------------------------------------------------------
 /**
- * exec 层统一的调用选项（run / spawnStream / runWithChannel / openInFinder 共用）。
- *
- * 此前这个类型名被 git.js / env.js 等处的 `import('./exec.js').RunOpts` 引用，却从未
- * 真正定义过——现在补上，顺带成为「这些选项各自什么语义」的唯一说明处。
+ * exec 层统一的调用选项（run / spawnStream / openInFinder 共用）。
  *
  * @typedef {object} RunOpts
  * @property {string} [cwd] 子进程工作目录（缺省 = 用户家目录；仓库类命令必须显式传）
@@ -456,7 +440,6 @@ function buildEnv(opts) {
  * @property {boolean} [envReplace] 完全替换环境（不继承宿主、不注入镜像与代理），供刻意构造最小环境的调用方
  * @property {string} [mirror] Homebrew 镜像源 id（缺省取 ~/.brewgo_config 的 MIRROR）
  * @property {boolean} [noMirror] 不注入镜像源变量（读命令与授权命令用）
- * @property {'direct'|'proxy'} [channel] 代理通道；缺省按直连处理，并**大小写不敏感地**清掉宿主代理变量
  * @property {number} [timeoutMs] 超时（缺省 DEFAULT_TIMEOUT_MS）；超时走 SIGTERM → 3s → SIGKILL
  * @property {AbortSignal} [signal] 取消信号（同上，对整组发信号）
  * @property {string} [stdin] 一次性写入子进程 stdin 后关闭（凭据只走这里，不进日志）
@@ -748,8 +731,8 @@ export function spawnStream(bin, args, opts = {}) {
 export function spawnDetached(bin, args, opts = {}) {
   const binPath = resolveBin(bin);
   const argsArr = Array.isArray(args) ? args.slice() : [];
-  // 服务进程要一个干净环境：不注入镜像、显式按直连处理（代理只在具体命令里按需注入）
-  const env = buildEnv({ noMirror: true, channel: 'direct', env: opts.env });
+  // 服务进程要一个干净环境：不注入镜像，宿主代理变量在 buildEnv 里统一摘掉
+  const env = buildEnv({ noMirror: true, env: opts.env });
   let out = 'ignore';
   let fd = null;
   if (opts.outFile) {
@@ -799,70 +782,6 @@ export async function runSafe(bin, args, opts = {}) {
       errCode: (err && err.code) || null,
     };
   }
-}
-
-// ---------------------------------------------------------------------------
-// 通道尝试
-// ---------------------------------------------------------------------------
-
-/** 值得换通道重试的错误码（其余一律原样上抛，见 runWithChannel 注释）。 */
-const RETRYABLE_CODES = new Set([ERR.CMD_FAILED, ERR.NET_UNREACHABLE]);
-
-/**
- * 按策略依次尝试通道，成功即返回并可返回命中的通道。
- *
- * 策略语义：
- *   - 'proxy_first' → [proxy, direct]
- *   - 'direct_first' → [direct, proxy]
- *   - 'auto'         → [direct, proxy]（自动降级，等价 direct_first 的尝试顺序）
- *
- * @param {'direct_first'|'proxy_first'|'auto'} policy
- * @param {string} desc 人类可读的描述（用于失败汇总）
- * @param {string} bin
- * @param {string[]} args
- * @param {import('./exec.js').RunOpts & { onAttempt?:(ch:'direct'|'proxy', phase:'try'|'fail'|'ok')=>void }} [opts]
- * @returns {Promise<import('./exec.js').RunResult & { channel:'direct'|'proxy' }>}
- */
-export async function runWithChannel(policy, desc, bin, args, opts = {}) {
-  const order = policy === 'proxy_first' ? ['proxy', 'direct'] : ['direct', 'proxy'];
-  let lastDetail = '';
-  let lastCode = null;
-
-  for (let i = 0; i < order.length; i++) {
-    const channel = /** @type {'direct'|'proxy'} */ (order[i]);
-    if (opts.onAttempt) {
-      try { opts.onAttempt(channel, 'try'); } catch { /* ignore */ }
-    }
-    try {
-      const res = await run(bin, args, { ...opts, channel });
-      if (res.code === 0) {
-        if (opts.onAttempt) {
-          try { opts.onAttempt(channel, 'ok'); } catch { /* ignore */ }
-        }
-        return { ...res, channel };
-      }
-      lastCode = res.code;
-      lastDetail = paths.tailLines(res.stderr || res.stdout);
-      if (opts.onAttempt) {
-        try { opts.onAttempt(channel, 'fail'); } catch { /* ignore */ }
-      }
-    } catch (err) {
-      // 只有「命令真的跑失败 / 网络不可达」才值得换通道重试；取消、超时、白名单、解析、
-      // 环境、权限、IO 类错误一律原样上抛 —— 否则错误码会被改写成 CMD_FAILED，还可能
-      // 重复 spawn 子进程（2026-09-21 修）。
-      if (err instanceof AppError && !RETRYABLE_CODES.has(err.code)) throw err;
-      lastDetail = err instanceof AppError ? (err.detail || err.message) : String(err);
-      if (opts.onAttempt) {
-        try { opts.onAttempt(channel, 'fail'); } catch { /* ignore */ }
-      }
-    }
-  }
-
-  throw new AppError(
-    ERR.CMD_FAILED,
-    `${desc}失败，直连与代理均不可用`,
-    (lastCode !== null ? `exit=${lastCode}\n` : '') + lastDetail
-  );
 }
 
 // ---------------------------------------------------------------------------

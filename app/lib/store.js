@@ -17,32 +17,16 @@ import path from 'node:path';
 import * as paths from './paths.js';
 // ★ 本对象是**唯一**默认值事实源：readMackit 的每一处回落都必须引用它，不得写字面量。
 const MACKIT_DEFAULTS = Object.freeze({
-  // ★ 2026-11-26：通道回到「全局一个」（见 lib/netpolicy.js），顶部一个下拉管所有模块。
-  //   此前是「每个模块一个档位」（brewChannel / rimeChannel / selfupdateChannel），
-  //   实际用起来同一个开关要在多个页面各调一遍，且新增模块很容易漏；统一成一个键。
-  channel: 'auto',
-  autoFallback: true, autoCleanup: true, lastCheckedAt: null, version: 1,
+  // ★ 2026-11-30：网络通道（channel / autoFallback）整体移除 —— 本机出网由 Shadowrocket
+  //   的 TUN（增强模式）在内核层分流，MacKit 再判一次通道既重复又会判错（写死端口撞死端口）。
+  //   旧配置里的 channel / autoFallback 键不再读取，下次写入配置时自然被丢弃。
+  autoCleanup: true, lastCheckedAt: null, version: 1,
   // Homebrew 元数据自动同步（2026-09-21）：启动后若元数据过期就自动跑一次 `brew update`（实测 1.7~3.2s），
-  // 让「可更新 N 项」重开项目即为真值，而不是等用户自己点按钮。可关（计量网络 / 公司代理场景）。
+  // 让「可更新 N 项」重开项目即为真值，而不是等用户自己点按钮。可关（计量网络）。
   brewAutoRefreshMeta: true,
   // 上次**成功**同步 brew 元数据的时间戳（节流依据；null = 从未成功过）
   brewMetaRefreshedAt: null,
 });
-/**
- * 全局网络通道档位（**唯一值域事实源**，lib/netpolicy.js 从这里取）：
- *   auto（默认，按目标主机）/ proxy_first（优先代理）/ direct_first（优先直连）。
- * 存储键只有一个：`mackit.channel`（顶部下拉）。
- */
-export const CHANNEL_VALUES = Object.freeze(['auto', 'proxy_first', 'direct_first']);
-
-/**
- * 归一化一个通道档位值。
- * @param {unknown} value
- * @returns {string|null} 合法档位，或 null（调用方回落默认值 / 忽略本次写入）
- */
-function normChannel(value) {
-  return CHANNEL_VALUES.includes(value) ? value : null;
-}
 const MIRROR_IDS = Object.freeze(['official', 'tuna', 'ustc', 'aliyun', 'tencent']);
 /**
  * 自定义 MIRROR 值（枚举外，如自建镜像 / 带路径的 URL）的合法字符集。
@@ -130,9 +114,13 @@ function stripValueComment(v) {
   return (i < 0 ? s : s.slice(0, i)).trim();
 }
 
-/** 读取 brewgo 配置（容错：跳过空行与注释、端口须纯数字、MIRROR 须在枚举内）。 */
+/**
+ * 读取 brewgo 配置（容错：跳过空行与注释、MIRROR 须在枚举内）。
+ * ★ 2026-11-30 起只认 MIRROR：`PROXY_HTTP_PORT` / `PROXY_SOCKS5_PORT` 不再被读取（出网由系统层
+ *   TUN 分流），文件里若还留着这两行会被忽略，下一次 writeBrewgo 顺手删掉。
+ */
 export function readBrewgo() {
-  const result = { httpPort: 7897, socksPort: 7897, mirror: 'official', mirrorRaw: null, hadMirrorKey: false, exists: false };
+  const result = { mirror: 'official', mirrorRaw: null, hadMirrorKey: false, exists: false };
   const text = readTextSafe(paths.BREWGO_CONFIG);
   if (text === null) return result;
   result.exists = true;
@@ -143,14 +131,7 @@ export function readBrewgo() {
     if (eq < 0) continue;
     const key = line.slice(0, eq).trim();
     const value = stripValueComment(line.slice(eq + 1));
-    if (key === 'PROXY_HTTP_PORT' || key === 'PROXY_SOCKS5_PORT') {
-      if (/^[0-9]+$/.test(value)) {
-        const n = Number.parseInt(value, 10);
-        if (n >= 1 && n <= 65535) {
-          if (key === 'PROXY_HTTP_PORT') result.httpPort = n; else result.socksPort = n;
-        }
-      }
-    } else if (key === 'MIRROR') {
+    if (key === 'MIRROR') {
       result.hadMirrorKey = true;
       // 原值一并带出：枚举外的自定义镜像（如自建源）不再被静默丢弃 —— 保存端口时
       // 若调用方没显式给 mirror，writeBrewgo 会原样保留那一行（见 writeBrewgo 注释）。
@@ -164,47 +145,43 @@ export function readBrewgo() {
 /**
  * 校验并归一化 brewgo 写入值。
  * `mirror` 缺省（undefined）= **本次不改写 MIRROR 行**；只有界面上显式选了镜像才传值。
- * （2026-09-19 修：此前一律回落 'official' 并整行写回，用户在文件里自定义的镜像值
- *   只要改一次端口就会被静默改成 official。）
  *
  * 2026-09-21 增补 `mirrorRaw`：枚举外的自定义镜像值（自建源 / URL）无法用 `mirror` 表达，
  * 于是「备份 → 恢复」只能回落 official，把对端机器上自定义的 MIRROR 覆盖掉。
  * mirrorRaw 是「用户显式给出的原值」，仅在**通过安全字符校验**时生效，优先级高于 mirror。
  */
 function normalizeBrewgoInput(v) {
-  const httpPort = Number.isInteger(v.httpPort) && v.httpPort >= 1 && v.httpPort <= 65535 ? v.httpPort : 7897;
-  const socksPort = Number.isInteger(v.socksPort) && v.socksPort >= 1 && v.socksPort <= 65535 ? v.socksPort : 7897;
   const raw = typeof v.mirrorRaw === 'string' ? v.mirrorRaw.trim() : '';
   // 防注入：这个值会被原样写进 `MIRROR=<值>` 行，因此禁止换行 / # / 空白，
   // 只放行 URL / 主机名 / 常见路径字符。
   const rawOk = raw.length > 0 && raw.length <= 256 && MIRROR_VALUE_RE.test(raw);
   const mirror = rawOk ? raw : (MIRROR_IDS.includes(v.mirror) ? v.mirror : null);
-  return { httpPort, socksPort, mirror };
+  return { mirror };
 }
 
 /**
  * 取出 `KEY=值 # 注释` 里的行尾注释（含前导空格）；没有则返回空串。
- * 用于原地改值时保留用户写的注释（值只可能是端口号 / 镜像 id，不会含 #）。
+ * 用于原地改值时保留用户写的注释（值只可能是镜像 id / 自定义源，不会含 #）。
  */
 function trailingComment(rest) {
   const i = String(rest || '').indexOf('#');
   return i < 0 ? '' : ` ${String(rest).slice(i).trim()}`;
 }
 
+/** 已废弃、下次写入时顺手清掉的键（2026-11-30：端口不再被任何代码读取）。 */
+const DEAD_KEYS = new Set(['PROXY_HTTP_PORT', 'PROXY_SOCKS5_PORT']);
+
 /**
- * 原地更新 ~/.brewgo_config 的变更键：逐行扫描命中键原地改值，
- * MIRROR 不存在则追加到末尾；保留所有注释行与未知键。
+ * 原地更新 ~/.brewgo_config：逐行扫描命中键原地改值，MIRROR 不存在则追加到末尾；
+ * 保留所有注释行与未知键，只删 DEAD_KEYS（历史遗留的端口两行）。
  */
 export function writeBrewgo(v) {
-  const { httpPort, socksPort, mirror } = normalizeBrewgoInput(v);
+  const { mirror } = normalizeBrewgoInput(v);
   paths.ensureDirs();
   const target = paths.BREWGO_CONFIG;
   const existing = readTextSafe(target);
 
-  const wants = new Map([
-    ['PROXY_HTTP_PORT', String(httpPort)],
-    ['PROXY_SOCKS5_PORT', String(socksPort)],
-  ]);
+  const wants = new Map();
   if (mirror) wants.set('MIRROR', mirror);   // 缺省时不动 MIRROR 行
   const foundKeys = new Set();
 
@@ -219,8 +196,9 @@ export function writeBrewgo(v) {
   const out = [];
   for (const line of lines) {
     const m = /^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
+    if (m && DEAD_KEYS.has(m[2])) continue;   // 端口行：读都没人读，写回去只会误导
     if (m && wants.has(m[2])) {
-      // 只换值，行尾注释原样保留（此前整行重写会把 `PORT=7897 # http` 的注释吞掉）
+      // 只换值，行尾注释原样保留（此前整行重写会把 `MIRROR=xx # 注释` 的注释吞掉）
       out.push(`${m[2]}=${wants.get(m[2])}${trailingComment(m[3])}`);
       foundKeys.add(m[2]);
     } else {
@@ -236,7 +214,7 @@ export function writeBrewgo(v) {
   } catch (err) {
     throw paths.mkCodedError('IO_ERROR', '写入 ~/.brewgo_config 失败', String(err && err.message));
   }
-  return { httpPort, socksPort, mirror };
+  return { mirror };
 }
 
 // ---------------------------- ~/.mackit/config.json ----------------------------
@@ -245,10 +223,6 @@ export function writeBrewgo(v) {
 export function readMackit() {
   const raw = readJsonSafe(paths.CONFIG_JSON, {}) || {};
   return {
-    // 全局网络通道档位（缺失/非法 → 默认 auto）。
-    // 旧的 <module>Channel 键不再读取；下次写入配置时自然被丢弃。
-    channel: normChannel(raw.channel) || MACKIT_DEFAULTS.channel,
-    autoFallback: typeof raw.autoFallback === 'boolean' ? raw.autoFallback : MACKIT_DEFAULTS.autoFallback,
     // 升级完成后是否自动清理缓存：默认 true（对齐用户要求「默认开」）
     autoCleanup: typeof raw.autoCleanup === 'boolean' ? raw.autoCleanup : MACKIT_DEFAULTS.autoCleanup,
     lastCheckedAt: typeof raw.lastCheckedAt === 'number' ? raw.lastCheckedAt : MACKIT_DEFAULTS.lastCheckedAt,
@@ -268,20 +242,12 @@ export function writeMackit(patch = {}) {
   const cur = readMackit();
   const next = { ...cur };
 
-  if (patch.autoFallback !== undefined) {
-    next.autoFallback = !!patch.autoFallback;
-  }
   if (patch.autoCleanup !== undefined) {
     next.autoCleanup = !!patch.autoCleanup;
   }
   if (patch.lastCheckedAt !== undefined) next.lastCheckedAt = typeof patch.lastCheckedAt === 'number' ? patch.lastCheckedAt : null;
   if (patch.brewAutoRefreshMeta !== undefined) next.brewAutoRefreshMeta = !!patch.brewAutoRefreshMeta;
   if (patch.brewMetaRefreshedAt !== undefined) next.brewMetaRefreshedAt = typeof patch.brewMetaRefreshedAt === 'number' ? patch.brewMetaRefreshedAt : null;
-  // 全局网络通道：非法值忽略（保持原值），与其它枚举字段同口径。
-  if (patch.channel !== undefined) {
-    const v = normChannel(patch.channel);
-    if (v) next.channel = v;
-  }
   next.version = 1;
 
   writeJsonSafe(paths.CONFIG_JSON, next);

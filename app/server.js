@@ -327,12 +327,8 @@ const QUERY_ROUTES = Object.freeze([
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/upstream', module: 'rime', query: 'upstream' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
-  // 系统初始化
+  // 系统初始化（别名预览接口已随「① 代理别名」移除，2026-11-30）
   { path: '/api/sysinit/state', module: 'sysinit', query: 'state' },
-  {
-    method: 'POST', path: '/api/sysinit/alias/preview', module: 'sysinit', query: 'aliasPreview',
-    body: true, params: (url, body) => ({ mode: (body && body.mode) || 'keep' }),
-  },
   // MacKit 自更新（force=1 绕过缓存）
   {
     path: '/api/selfupdate/status', module: 'selfupdate', query: 'status',
@@ -405,23 +401,19 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/config' && method === 'GET') { ok(res, { brewgo: store.readBrewgo(), mackit: store.readMackit() }); return; }
   if (pathname === '/api/config' && method === 'PUT') {
     const body = await readBody(req);
-    if (body.proxy || body.mirror !== undefined) {
-      const cur = store.readBrewgo();
+    // 只剩镜像源（端口字段 2026-11-30 移除；旧客户端若仍传 body.proxy 会被忽略）
+    if (body.mirror !== undefined) {
       store.writeBrewgo({
-        httpPort: body.proxy && Number.isInteger(body.proxy.httpPort) ? body.proxy.httpPort : cur.httpPort,
-        socksPort: body.proxy && Number.isInteger(body.proxy.socksPort) ? body.proxy.socksPort : cur.socksPort,
         // 未显式给 mirror 时传 undefined → writeBrewgo 不改写 MIRROR 行
         // （此前回落 cur.mirror，会把用户自定义的枚举外镜像静默改成 official）
         mirror: typeof body.mirror === 'string' ? body.mirror : undefined,
       });
     }
-    // 全局网络通道（取值校验在 store 侧；非法值忽略并保持原值）
-    if (body.autoFallback !== undefined || body.autoCleanup !== undefined
-      || body.lastCheckedAt !== undefined || body.brewAutoRefreshMeta !== undefined
-      || body.channel !== undefined) {
+    // MacKit 自身设置（网络通道 / 自动降级已移除，这里只剩这几项）
+    if (body.autoCleanup !== undefined
+      || body.lastCheckedAt !== undefined || body.brewAutoRefreshMeta !== undefined) {
       store.writeMackit({
-        channel: body.channel,
-        autoFallback: body.autoFallback, autoCleanup: body.autoCleanup,
+        autoCleanup: body.autoCleanup,
         lastCheckedAt: body.lastCheckedAt, brewAutoRefreshMeta: body.brewAutoRefreshMeta,
       });
     }

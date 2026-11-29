@@ -13,7 +13,7 @@
  * 边界（有意为之）：
  *   · 不内置、不预置、不分发任何点播源 / 直播源 —— 只托管官方包体本身；
  *   · 默认只绑 127.0.0.1（`HOSTNAME`），局域网访问需要用户显式打开开关并在界面上看到警示；
- *   · 下载域名只有 github.com / release-assets.githubusercontent.com，走模块通道（默认代理优先）。
+ *   · 下载域名只有 github.com / release-assets.githubusercontent.com，是否走代理由系统层 TUN 决定。
  *
  * 进程模型沿用「pid 文件 + `ps` 核对命令行归属 + 对进程组发信号」那套已经踩过坑的做法：
  *   pid 被系统复用时宁可拒绝，也不误杀。
@@ -26,7 +26,6 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import * as paths from './paths.js';
 import * as exec from './exec.js';
-import { resolvePolicy } from './netpolicy.js';
 
 const { ERR, AppError } = exec;
 
@@ -323,21 +322,18 @@ async function waitReady(ctx, pid, port) {
 // ---------------------------------------------------------------------------
 
 /**
- * 通道策略：显式参数优先，否则按模块档位；auto 档下按「代理优先」
- * （GitHub 直连实测 7KB/s，代理 1.4MB/s，差 200 倍）。
+ * 下载 / 查询用的 curl（统一超时与逐行日志）；非零退出即抛错。
+ * 通道由系统层 TUN 分流决定，这里不再选路；`desc` 只用于失败时报错。
  */
-const netPolicy = (p) => {
-  const explicit = { direct: 'direct_first', proxy: 'proxy_first' }[String((p && p.channel) || '')];
-  return explicit || resolvePolicy('proxy_first');
-};
-
 async function runNet(ctx, desc, args, extra = {}) {
-  const res = await ctx.exec.runWithChannel(netPolicy(ctx.params), desc, 'curl', args, {
+  const res = await ctx.exec.run('curl', args, {
     timeoutMs: DOWNLOAD_TIMEOUT_MS,
     onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
     ...extra,
   });
-  ctx.setChannel(res.channel);
+  if (res.code !== 0) {
+    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
+  }
   return res;
 }
 
@@ -398,7 +394,7 @@ async function prepareVersion(ctx, rel) {
       ['-fsSL', '--retry', '2', '--max-time', '1800', '-o', tmp, rel.asset.url]);
     if (dl.code !== 0) {
       throw new AppError(ERR.NET_UNREACHABLE, `下载失败（curl 退出码 ${dl.code}）`,
-        'GitHub 直连很慢时请把模块通道切成「优先代理」再重试');
+        '请确认代理（如 Shadowrocket 的 TUN）已开启、节点可用后重试');
     }
     const size = (() => { try { return fs.statSync(tmp).size; } catch { return 0; } })();
     if (!size) throw new AppError(ERR.IO_ERROR, '下载得到的文件为空', tmp);

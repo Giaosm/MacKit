@@ -1,20 +1,20 @@
 /**
  * MacKit · Homebrew 管家（视图）
  *
- * 结构（按用户澄清后的目标形态）：
- *   - 环境卡 + 通道指示（实际通道由 SSE 的 step.channel 反映）
- *   - 首屏 = 「升级列表」（逐项形态）：
- *       · 顶部「⬆ 一键更新本体并刷新索引（代理优先）」+「⟳ 重查可更新项」（后者只重算，不下载）
+ * 结构：
+ *   - 环境卡（含出口 IP / 境外可达；单路体检，不再分「直连 / 代理」）
+ *   - 首屏 = 「升级列表」：
+ *       · 顶部「⬆ 一键更新本体并刷新索引」+「⟳ 重查可更新项」（后者只重算，不下载）
  *       · 所有可更新项（formula / cask 分组）逐项显示「当前版本 → 可用版本」
- *       · 每项两个互斥按钮「代理 / 直连」，默认都不选；未选 = 不更新
- *       · 快捷「全部代理 / 全部直连 / 清除全部选择」+ 实时汇总「已选 N 项（代理 X / 直连 Y）」
- *       · 底部「▶ 开始逐项升级」→ upgrade_one_by_one（items: [{name,kind,mode}]，mode∈proxy|direct|skip）
+ *       · 「▶ 逐项升级全部」→ upgrade_one_by_one（items: [{name,kind}]，每项一步）
  *   - 卸载管理：Formula / Cask（多选 + 二次确认 + brew info 前 5 行）/ Tap（核心源加强警告 + 空态解释）
- *   - 软件下载：Formula / Cask 双类别，本地全量索引搜索（brew info --json=v2 补详情），结果逐项「代理/直连」直接安装
- *   - 设置（镜像 5 卡 / 自动降级 / 缓存清理 / 元数据同步）
- *     注 1：通道档位已统一到顶部栏（全局一个，所有模块共用），本页不再有通道下拉。
- *     注 2：代理端口不再提供表单 —— 它是 `~/.brewgo_config` 的事实（默认 7897），
- *           需要改就直接编辑该文件；备份恢复也会写它。
+ *   - 软件下载：Formula / Cask 双类别，本地全量索引搜索（brew info --json=v2 补详情），逐个直接安装
+ *   - 设置（镜像 5 卡 / 缓存清理 / 元数据同步）
+ *
+ * ★ 2026-11-30：整套「网络通道」已移除（顶部下拉、逐项代理 / 直连按钮、自动降级开关）。
+ *   本机出网由 Shadowrocket 的 TUN 在内核层分流，后端 exec 层统一摘掉宿主代理变量；
+ *   想让下载更快就换**镜像源**（那是换下载源，与路由无关）。
+ *   端口不再提供表单，也不再被读取。
  *
  * 已移除：原「更新中心」标签与 6 步完整更新前端入口、「更新策略」单选、已装统计入口。
  *         原「历史」标签（升级/卸载历史表）—— 任务历史统一由侧边栏「任务历史」承载，避免两处重复。
@@ -25,7 +25,6 @@ const MIRRORS = [
   { id: 'ustc', label: '中科大 USTC' }, { id: 'aliyun', label: '阿里云' }, { id: 'tencent', label: '腾讯云' },
 ];
 const CORE_TAPS = ['homebrew/core', 'homebrew/cask'];
-const CHANNEL_LABEL = { direct: '直连', proxy: '代理', direct_first: '直连优先', proxy_first: '代理优先', auto: '自动' };
 
 /**
  * 版本串的「正文短化」：正文只显示主段，完整串放 title。
@@ -86,7 +85,7 @@ export default {
     root.append(el('div', { class: 'view-head' }, [
       el('div', {}, [el('h1', { text: 'Homebrew 管家' }), el('div', { class: 'muted', text: '升级 · 卸载 · 设置' })]),
       el('div', { class: 'row' }, [
-        // 通道已统一到顶栏（全局一个）；本页逐项升级 / 安装仍按用户点的「代理 / 直连」按钮执行。
+        // 联网无通道可选（出网由系统层 TUN 分流）。
         metaSync, envMeta, envBtn,
       ]),
     ]), envBox, tabsBox, panelBox);
@@ -112,10 +111,9 @@ export default {
 
     // ---------------- 环境卡 ----------------
     /**
-     * 网络卡的单通道取值：出口 IP + 归属地。
-     * ★ 2026-11-14 补归属地（用户反馈「网络信息卡缺归属地」）：后端早就探到了
-     *   （直连走 myip.ipip.net 给中文归属地，代理走 api.ip.sb/geoip 给 `国家 · 地区 · 城市`），
-     *   只是这张卡此前只渲染了 ip 字段。完整串放 title，防止窄卡片截断后看不全。
+     * 网络卡取值：出口 IP + 归属地（单路）。
+     * 出网由系统层 TUN 分流，不再区分「直连 / 代理」两条通道；完整串放 title，
+     * 防止窄卡片截断后看不全。
      */
     function netVal(p) {
       if (!p || !p.ok) return '🔴 不可达';
@@ -127,10 +125,9 @@ export default {
     function renderEnv() {
       envBox.innerHTML = '';
       if (!env) { envBox.append(el('div', { class: 'view-loading', text: '正在体检…' })); return; }
-      const b = env.brew || {}, n = env.network || {}, m = env.mirror || {}, pp = env.proxyPorts || {};
+      const b = env.brew || {}, n = env.network || {}, m = env.mirror || {};
       const running = ctx.state.task && ctx.state.task.status === 'running' ? ctx.state.task : null;
-      const chStep = running && running.steps ? running.steps.filter((s) => s.channel).pop() : null;
-      const chBadge = chStep ? ui.badge('当前通道 ' + CHANNEL_LABEL[chStep.channel], chStep.channel) : ui.badge('空闲', 'muted');
+      const chBadge = running ? ui.badge('任务进行中', 'warn') : ui.badge('空闲', 'muted');
       // 可更新数字（2026-11-17）：升级列表已加载就用它的 counts —— 同一屏两处必须同源。
       // 列表还没拉到（例如首屏体检先回来）时才回落到体检快照里的值。
       const outdatedTotal = listCounts
@@ -152,20 +149,15 @@ export default {
         ]), { light: b.status || 'warn', extra: chBadge }),
         ui.card('网络', el('div', {}, [
           ui.statGrid([
-            ['直连', netVal(n.direct)],
-            ['代理', netVal(n.proxy)],
+            ['出口', netVal(n)],
+            ['境外可达', n.overseas ? '🟢 是' : '🔴 否'],
           ], { min: 110 }),
-          // 两个通道用的是不同回显站点（国内 ipip / 境外 ip.sb），IP 仍相同 → 代理没把流量送出去
-          n.proxy && n.proxy.sameAsDirect
-            ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '两个出口 IP 相同：这条「代理」实际没把流量送出去。' })
-            : null,
-        ].filter(Boolean)), { light: n.status || 'warn' }),
+        ]), { light: n.status || 'warn' }),
         ui.card('配置', el('div', {}, [
           ui.statGrid([
             ['镜像源', m.label || m.id || '—'],
-            ['代理端口', `${pp.http || '—'} / ${pp.socks5 || '—'}`],
           ], { min: 110 }),
-          ui.detailLines([['config', pp.configPath || '—']]),
+          ui.detailLines([['config', (env.configFile || {}).path || '—']]),
         ]), { light: m.status || 'warn' }),
       ]);
       envBox.append(grid);
@@ -174,14 +166,14 @@ export default {
       else if (!b.shellenvConfigured) envBox.append(shellenvMissingCard(b));
     }
 
-    /** 未检测到 Homebrew：一键安装（官方脚本，代理优先）。 */
+    /** 未检测到 Homebrew：一键安装（官方脚本）。 */
     function homebrewMissingCard(b) {
-      const btn = el('button', { class: 'btn btn--primary', type: 'button', text: '⬇ 一键安装 Homebrew（代理优先）' });
+      const btn = el('button', { class: 'btn btn--primary', type: 'button', text: '⬇ 一键安装 Homebrew' });
       btn.addEventListener('click', async () => {
         const body = el('div', {}, [
           el('p', { text: '将执行 Homebrew 官方安装流程（brew.sh 的 install.sh）：' }),
           el('ol', {}, [
-            el('li', { text: '下载官方安装脚本（代理优先，失败自动换直连）' }),
+            el('li', { text: '下载官方安装脚本（多个地址兜底）' }),
             el('li', { text: '运行官方脚本安装 Homebrew（系统会弹出密码框，请输入你的登录密码）' }),
             el('li', { text: `自动把 brew 环境变量写入 ${b.shellenvRcDisplay || '~/.zprofile'}，装完新开终端即可用 brew` }),
           ]),
@@ -277,11 +269,10 @@ export default {
       catch (err) { ui.toast('err', err.message || '取消失败'); btn.disabled = false; btn.textContent = '取消任务'; }
     }
 
-    // ================= 面板：升级列表（逐项选择通道） =================
+    // ================= 面板：升级列表 =================
     function panelUpgrade(box) {
       const host = el('div', { class: 'section' });
       let data = { formulae: [], casks: [], counts: { formula: 0, cask: 0 }, checkedAt: 0 };
-      const decisions = new Map(); // `${kind}:${name}` → 'proxy'|'direct'（未设置 = 不更新）
       let filter = '';
 
       // ---- 任务进度 / 取消：整个面板生命周期只注册一次 'task' 监听（避免累积）----
@@ -304,7 +295,6 @@ export default {
         ...data.formulae.map((x) => ({ ...x, kind: 'formula' })),
         ...data.casks.map((x) => ({ ...x, kind: 'cask' })),
       ];
-      const keyOf = (it) => `${it.kind}:${it.name}`;
 
       /**
        * 拉取「可更新」列表。
@@ -329,7 +319,6 @@ export default {
           ...(data || {}),
           counts: { formula: 0, cask: 0, ...((data && data.counts) || {}) },
         };
-        decisions.clear();
         // 列表计数回灌环境卡（同屏同源，见 listCounts 的注释）—— 让「顶部可更新 N 项」
         // 与「共 N 项可更新」永远出自同一份数据，无论体检快照是否更旧。
         listCounts = { formula: data.counts.formula, cask: data.counts.cask };
@@ -360,29 +349,11 @@ export default {
         if (refreshed) loadEnv(false);
       }
 
-      function setMode(key, m) {
-        // 互斥；再次点击已选模式 → 取消选择（未选 = 不更新）
-        if (decisions.get(key) === m) decisions.delete(key); else decisions.set(key, m);
-        drawList();
-      }
-      function applyAll(m) { for (const it of allItems()) decisions.set(keyOf(it), m); drawList(); }
-      function clearAll() { decisions.clear(); drawList(); }
-      function selection() {
-        let proxy = 0, direct = 0;
-        for (const it of allItems()) { const m = decisions.get(keyOf(it)); if (m === 'proxy') proxy += 1; else if (m === 'direct') direct += 1; }
-        return { proxy, direct, total: proxy + direct };
-      }
       function renderSummary() {
-        const s = selection();
         const total = data.counts.formula + data.counts.cask;
-        summary.textContent = `已选 ${s.total} 项（代理 ${s.proxy} / 直连 ${s.direct}）；未选中的项不会更新。共 ${total} 项可更新。`;
-      }
-      function mutualBtn(key, cur, m, label) {
-        return el('button', { class: `btn btn--sm${cur === m ? ' btn--primary' : ''}`, type: 'button', text: label, on: { click: () => setMode(key, m) } });
+        summary.textContent = total ? `共 ${total} 项可更新（Formula ${data.counts.formula} / Cask ${data.counts.cask}）。` : '';
       }
       function itemRow(it) {
-        const key = keyOf(it);
-        const cur = decisions.get(key) || null;
         const src = CURRENT_SRC[it.currentSource === 'app' ? 'app' : 'brew'];
         const full = `当前 ${it.current || '—'} → 可用 ${it.latest || '—'}`;
         return el('div', { class: 'row row--between', style: 'padding:6px 0; border-bottom:1px solid var(--border,#2a2a2a)' }, [
@@ -400,7 +371,6 @@ export default {
             el('span', { class: 'muted', title: src.tip, text: ` · 来源 ${src.text}` }),
             it.unverified ? el('span', { class: 'muted', text: '（读不到应用真实版本，升级前请确认，以免回退）' }) : null,
           ]),
-          el('span', {}, [mutualBtn(key, cur, 'proxy', '代理'), ' ', mutualBtn(key, cur, 'direct', '直连')]),
         ]);
       }
       function groupCard(title, items, kind) {
@@ -458,11 +428,7 @@ export default {
           return;
         }
         listHost.append(el('div', { class: 'row', style: 'margin-bottom:8px; flex-wrap:wrap' }, [
-          el('span', { class: 'muted', text: '快捷：' }),
-          el('button', { class: 'btn btn--sm', type: 'button', text: '全部代理', on: { click: () => applyAll('proxy') } }),
-          el('button', { class: 'btn btn--sm', type: 'button', text: '全部直连', on: { click: () => applyAll('direct') } }),
-          el('button', { class: 'btn btn--sm', type: 'button', text: '清除全部选择', on: { click: clearAll } }),
-          el('button', { class: 'btn btn--sm btn--primary', type: 'button', text: '▶ 开始逐项升级', on: { click: perItemRun } }),
+          el('button', { class: 'btn btn--primary', type: 'button', text: '▶ 逐项升级全部', on: { click: () => upgradeAll() } }),
           cancelBtn,
           counts,
         ]));
@@ -479,7 +445,7 @@ export default {
         host.innerHTML = '';
         topBar.innerHTML = '';
         topBar.append(
-          el('button', { class: 'btn btn--primary', type: 'button', text: '⬆ 一键更新本体并刷新索引（代理优先）', on: { click: () => { ctx.runTask('brew', 'brew_update').catch(() => {}); } } }),
+          el('button', { class: 'btn btn--primary', type: 'button', text: '⬆ 一键更新本体并刷新索引', on: { click: () => { ctx.runTask('brew', 'brew_update').catch(() => {}); } } }),
           el('button', { class: 'btn', type: 'button', text: '⟳ 重查可更新项', on: { click: (e) => recheck(e.target) } }),
           el('span', { class: 'grow' }),
           searchI,
@@ -488,10 +454,10 @@ export default {
         drawList();
         refreshTaskState();
       }
-      function perItemRun() {
-        const items = allItems().map((it) => ({ name: it.name, kind: it.kind, mode: decisions.get(keyOf(it)) || 'skip' }));
+      /** 逐项升级全部可更新项（每项一步，单项失败不影响其它项）。 */
+      function upgradeAll() {
+        const items = allItems().map((it) => ({ name: it.name, kind: it.kind }));
         if (!items.length) return ui.toast('warn', '无任何可更新项');
-        if (!items.some((it) => it.mode !== 'skip')) return ui.toast('warn', '请先选择要升级的项目');
         ctx.runTask('brew', 'upgrade_one_by_one', { items }).catch(() => {});
       }
 
@@ -563,8 +529,8 @@ export default {
       box.append(tabs, host); drawTabs(); load();
     }
 
-    // ================= 面板：软件下载（Formula / Cask 搜索 + 直连/代理安装） =================
-    // 两个类别共用同一套流程（搜索 / 排序 / 安装通道选择），差异只有：接口 kind、安装动作名、文案。
+    // ================= 面板：软件下载（Formula / Cask 搜索 + 安装） =================
+    // 两个类别共用同一套流程（搜索 / 排序 / 安装），差异只有：接口 kind、安装动作名、文案。
     const DOWNLOAD_KINDS = [
       ['cask', 'Cask 应用（图形界面）'],
       ['formula', 'Formula（命令行工具 / 库）'],
@@ -613,8 +579,8 @@ export default {
         listHost.append(ui.empty({
           icon: '📦', title: isCask ? '搜索并安装 Cask 应用' : '搜索并安装 Formula（命令行工具 / 库）',
           text: isCask
-            ? '支持按名称搜索（含中文名，如「微信」「企业微信」），效果等同 formulae.brew.sh/cask；点「代理下载 / 直连下载」直接创建安装任务。首次搜索需下载一次索引，之后本地秒搜。'
-            : '支持按名称 / 描述搜索 Homebrew formula，效果等同 formulae.brew.sh；点「代理安装 / 直连安装」直接创建安装任务（等价 brew install <名称>）。首次搜索需下载一次索引，之后本地秒搜。',
+            ? '支持按名称搜索（含中文名，如「微信」「企业微信」），效果等同 formulae.brew.sh/cask；点「下载」直接创建安装任务。首次搜索需下载一次索引，之后本地秒搜。'
+            : '支持按名称 / 描述搜索 Homebrew formula，效果等同 formulae.brew.sh；点「安装」直接创建安装任务（等价 brew install <名称>）。首次搜索需下载一次索引，之后本地秒搜。',
         }));
       }
 
@@ -645,10 +611,10 @@ export default {
         }
       }
 
-      function install(name, mode, k) {
+      function install(name, k) {
         // runTask 内部有「任务运行中」互斥 + 自动打开日志抽屉，失败会 toast
         const action = k === 'formula' ? 'install_formulae' : 'install_casks';
-        ctx.runTask('brew', action, { items: [{ name, mode }] }).catch(() => {});
+        ctx.runTask('brew', action, { items: [{ name }] }).catch(() => {});
       }
 
       function resultRow(r, k) {
@@ -664,8 +630,7 @@ export default {
             r.version ? el('span', { class: 'muted', text: `  ·  ${r.version}` }) : null,
           ]),
           el('span', { style: 'flex-shrink:0; margin-left:12px' }, [
-            el('button', { class: 'btn btn--sm', type: 'button', text: `代理${verb}`, on: { click: () => install(r.token, 'proxy', k) } }), ' ',
-            el('button', { class: 'btn btn--sm', type: 'button', text: `直连${verb}`, on: { click: () => install(r.token, 'direct', k) } }),
+            el('button', { class: 'btn btn--sm btn--primary', type: 'button', text: verb, on: { click: () => install(r.token, k) } }),
           ]),
         ]);
       }
@@ -707,12 +672,7 @@ export default {
           on: { click: () => saveConfig({ mirror: m.id }, `镜像源已切换为「${m.label}」`) },
         }))));
 
-        // 网络：通道本身在顶栏（全局一个），这里只留「自动降级」这一项行为开关
-        const chk = el('input', { type: 'checkbox', checked: mk.autoFallback !== false, on: { change: (e) => saveConfig({ autoFallback: e.target.checked }, e.target.checked ? '已开启自动降级' : '已关闭自动降级（失败即终止）') } });
-        const chCard = ui.card('网络', el('div', { class: 'card__rows' }, [
-          el('div', { class: 'muted', text: '通道档位在顶部栏统一设置（所有模块共用）：自动档下走 GitHub 的一律代理优先（含 brew 官方源 formulae.brew.sh），其余直连优先。' }),
-          el('label', { class: 'check section' }, [chk, el('span', { text: '自动降级（首选通道失败时尝试另一通道）' })]),
-        ]));
+        // 网络：2026-11-30 起本页不再有通道 / 降级开关 —— 出网由系统层 TUN 分流。
 
         // 缓存清理（自动清理开关默认开）
         const autoChk = el('input', { type: 'checkbox', checked: mk.autoCleanup !== false, on: { change: (e) => saveConfig({ autoCleanup: e.target.checked }, e.target.checked ? '已开启升级后自动清理缓存' : '已关闭升级后自动清理缓存') } });
@@ -730,7 +690,7 @@ export default {
           el('div', { class: 'muted', text: '元数据是「可更新 N 项」的判定依据，只由 brew update 刷新。开启后重开项目约 2 秒即为真值；关闭后该数字仅反映本机已有元数据，需手动点「重查可更新项」或「一键更新本体并刷新索引」。' }),
         ]));
 
-        host.append(el('div', { class: 'grid grid--2' }, [chCard, cleanCard]), mirrorCard, metaCard);
+        host.append(el('div', { class: 'grid grid--2' }, [cleanCard]), mirrorCard, metaCard);
       }
       async function saveConfig(patch, msg) {
         try { config = await api('PUT', '/api/config', patch); ui.toast('ok', msg || '已保存'); draw(); } catch (err) { ui.toast('err', err.message || '保存失败'); }

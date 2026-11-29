@@ -2,13 +2,12 @@
  * MacKit · 环境探测层
  *
  *   - snapshot({force}) 30s 缓存，返回 EnvSnapshot（总览体检卡 / Homebrew 环境卡同源）
- *   - networkTest()：直连与代理各探一次（含出口 IP），任一可达即不算全断
+ *   - networkTest()：单路体检（基础连通 + 境外可达 + 出口 IP）；出网由系统层 TUN 接管
  *   - Git 的读写在 lib/git.js（2026-09-18 收敛），本文件只负责把它们聚合成快照
  *   - 镜像源表（5 项）
  *
- * 附加：shell rc 的别名解析与删除范围计算
- *   analyzeRc() / computeAliasRemovalRange() / expectedAliasLines()（供 sysinit 使用）
- *   —— 移除时只删除 alias 定义块，绝不删除注释行。
+ * 2026-11-30：原「shell rc 别名解析」（analyzeRc / expectedAliasLines /
+ * computeAliasRemovalRange）随「① 代理别名」一起移除 —— TUN 下不需要往 rc 里写代理变量。
  *
  * 全部探测走异步子进程（exec.js），不阻塞事件循环。brew 命令串行执行以避免抢锁。
  */
@@ -54,10 +53,6 @@ const readTextSafe = paths.readTextSafe;
 // 本文件别名：多处 brew 快照统计使用（实现统一在 lib/paths.js）
 const nonEmptyLines = paths.lines;
 
-function normLines(text) {
-  return String(text).split(/\r?\n/);
-}
-
 /**
  * 运行一条只读探测命令并吞掉异常（默认不注入 brew 镜像源）。
  * 兜底逻辑本身在 exec.runSafe（2026-09-18 收敛），这里只额外做「白名单拒绝只告警一次」：
@@ -82,118 +77,6 @@ async function runQuiet(bin, args, opts = {}) {
     console.warn(`[env] 命令不在白名单，已跳过（应改用裸命令名）：${bin}`);
   }
   return res;
-}
-
-// ---------------------------------------------------------------------------
-// shell rc 别名解析
-// ---------------------------------------------------------------------------
-
-/**
- * 定位某个别名（proxy / unproxy）的定义块。
- * 块范围 = 从 `alias <name>=` 所在行，到其引号闭合的那一行（不包含相邻注释行）。
- * @param {string[]} lines
- * @param {string} name 'proxy' | 'unproxy'
- * @returns {{start:number, end:number, lines:string[]}|null}
- */
-function findAliasBlock(lines, name) {
-  const startRe = new RegExp('^\\s*alias\\s+' + name + '\\s*=');
-  for (let i = 0; i < lines.length; i++) {
-    const m = startRe.exec(lines[i]);
-    if (!m) continue;
-
-    const rest = lines[i].slice(m[0].length);
-    const qi = rest.search(/['"]/);
-    let end = i;
-    if (qi >= 0) {
-      const quote = rest[qi];
-      let count = 0;
-      let started = false;
-      let j = i;
-      for (; j < lines.length; j++) {
-        const seg = j === i ? rest.slice(qi) : lines[j];
-        for (let k = 0; k < seg.length; k++) {
-          if (seg[k] === quote) { count += 1; started = true; }
-        }
-        if (started && count >= 2) break;
-      }
-      end = Math.min(j, lines.length - 1);
-    }
-    return { start: i, end, lines: lines.slice(i, end + 1) };
-  }
-  return null;
-}
-
-/**
- * 计算「移除别名」要删除的行范围（0-based，含首含尾）。
- * ★ 只返回 alias 定义块本身，绝不包含任何注释行或空行。
- * @param {string} text rc 文件全文
- * @param {string} name 'proxy' | 'unproxy'
- * @returns {{start:number, end:number, lines:string[]}|null}
- */
-export function computeAliasRemovalRange(text, name) {
-  const lines = normLines(text);
-  const block = findAliasBlock(lines, name);
-  if (!block) return null;
-  return { start: block.start, end: block.end, lines: block.lines.slice() };
-}
-
-/**
- * 生成「将要写入」的期望别名行（单行版，端口取自当前配置）。
- * 别名语义：proxy 导出 http/https 代理并回显出口 IP；unproxy 取消这两个变量。
- * @param {number} port
- * @returns {string[]}
- */
-export function expectedAliasLines(port) {
-  const p = port;
-  return [
-    `# 代理设置（端口 ${p}）`,
-    `alias proxy='export http_proxy=http://127.0.0.1:${p}; export https_proxy=http://127.0.0.1:${p}; echo "✅ 代理已开启 (${p})"; echo "🌍 当前IP信息:"; curl -s https://myip.ipip.net'`,
-    `alias unproxy='unset http_proxy; unset https_proxy; echo "❌ 代理已关闭"'`,
-  ];
-}
-
-/**
- * 分析 rc 文件里的 proxy/unproxy 别名现状。
- * @param {string|null} text
- * @param {number} port 当前配置端口（用于判定是否与期望一致）
- * @returns {{present:boolean, multiline:boolean, matchesExpected:boolean,
- *            existing:string[], willWrite:string[], proxyBlock:any, unproxyBlock:any, rcExists:boolean}}
- */
-export function analyzeRc(text, port) {
-  const willWrite = expectedAliasLines(port);
-  if (text === null) {
-    return {
-      present: false, multiline: false, matchesExpected: false,
-      existing: [], willWrite, proxyBlock: null, unproxyBlock: null, rcExists: false,
-    };
-  }
-  const lines = normLines(text);
-  const proxyBlock = findAliasBlock(lines, 'proxy');
-  const unproxyBlock = findAliasBlock(lines, 'unproxy');
-  const present = !!(proxyBlock || unproxyBlock);
-
-  const multiline = !!(
-    (proxyBlock && proxyBlock.end > proxyBlock.start)
-    || (unproxyBlock && unproxyBlock.end > unproxyBlock.start)
-  );
-
-  const expectedProxy = willWrite[1];
-  const expectedUnproxy = willWrite[2];
-  const matchesExpected = !!(
-    proxyBlock && unproxyBlock
-    && proxyBlock.lines.length === 1 && unproxyBlock.lines.length === 1
-    && proxyBlock.lines[0].trim() === expectedProxy.trim()
-    && unproxyBlock.lines[0].trim() === expectedUnproxy.trim()
-  );
-
-  const existing = [];
-  if (proxyBlock) existing.push(...proxyBlock.lines);
-  if (unproxyBlock) existing.push(...unproxyBlock.lines);
-
-  return {
-    present, multiline, matchesExpected, existing, willWrite,
-    proxyBlock, unproxyBlock, rcExists: true,
-  };
 }
 
 /**
@@ -238,104 +121,68 @@ function parseIpInfo(text) {
   return { ip, location: location || null };
 }
 
-/** 直连口径的回显：国内服务，能给中文归属地。 */
-const IP_ECHO_DIRECT = 'https://myip.ipip.net';
+/** 出口回显：优先国内服务（能给中文归属地），失败再退回境外 JSON 接口。 */
+const IP_ECHO_CN = 'https://myip.ipip.net';
+const IP_ECHO_GLOBAL = 'https://api.ip.sb/geoip';
 
 /**
- * 代理口径的回显：**必须是境外站点**。
+ * 出口 IP 探测（**单路**）。
  *
- * ★ 2026-11-14 实测踩到的坑：此前两个通道都用 myip.ipip.net，而规则分流的代理客户端
- *   会把国内域名（ipip.net）走**直连**，于是「代理出口 IP」显示的是本地 IP ——
- *   界面看起来像「代理没生效」，实际是分流规则的正常结果。改成境外回显后，
- *   同一台机器实测：直连 117.174.233.140（成都移动）、代理 35.78.245.173（东京 AWS），
- *   对比才有意义。
- * ★ 用 geoip 接口（JSON）而不是纯 IP：顺带拿到归属地，省一次请求。
- */
-const IP_ECHO_PROXY = 'https://api.ip.sb/geoip';
-
-/**
- * 单通道出口 IP 探测。
- * @param {'direct'|'proxy'} channel
+ * ★ 2026-11-30：不再区分「直连 / 代理」两条通道。本机出网由 Shadowrocket 的 TUN
+ *   在内核层分流，两个方向探到的都是同一个实际出口；此前的「两个 IP 相同 → 代理没生效」
+ *   提示在 TUN 下会稳定误报（分流规则常把国内回显判成直连）。
  * @returns {Promise<{ip:string|null, location:string|null}>}
  */
-async function probeIp(channel) {
-  if (channel === 'proxy') {
-    const res = await runQuiet('curl', ['--max-time', '6', '-sSf', IP_ECHO_PROXY], {
-      channel,
-      timeoutMs: 9000,
-    });
-    if (res.code !== 0) return { ip: null, location: null };
-    try {
-      const j = JSON.parse(String(res.stdout).trim());
-      // region 与 city 常常同名（Tokyo / Tokyo），去重后再拼，避免「Japan · Tokyo · Tokyo」
-      const parts = [...new Set([j.country, j.region, j.city]
-        .filter((s) => typeof s === 'string' && s.trim())
-        .map((s) => s.trim()))];
-      return {
-        ip: typeof j.ip === 'string' && j.ip ? j.ip : null,
-        location: parts.length ? parts.join(' · ') : (typeof j.isp === 'string' && j.isp ? j.isp : null),
-      };
-    } catch {
-      // 服务端偶尔返回纯文本 IP（或 HTML），退回通用解析
-      return parseIpInfo(res.stdout);
-    }
+async function probeIp() {
+  const cn = await runQuiet('curl', ['--max-time', '5', '-sSf', IP_ECHO_CN], { timeoutMs: 8000 });
+  if (cn.code === 0) return parseIpInfo(cn.stdout);
+
+  const global = await runQuiet('curl', ['--max-time', '6', '-sSf', IP_ECHO_GLOBAL], { timeoutMs: 9000 });
+  if (global.code !== 0) return { ip: null, location: null };
+  try {
+    const j = JSON.parse(String(global.stdout).trim());
+    // region 与 city 常常同名（Tokyo / Tokyo），去重后再拼，避免「Japan · Tokyo · Tokyo」
+    const parts = [...new Set([j.country, j.region, j.city]
+      .filter((s) => typeof s === 'string' && s.trim())
+      .map((s) => s.trim()))];
+    return {
+      ip: typeof j.ip === 'string' && j.ip ? j.ip : null,
+      location: parts.length ? parts.join(' · ') : (typeof j.isp === 'string' && j.isp ? j.isp : null),
+    };
+  } catch {
+    // 服务端偶尔返回纯文本 IP（或 HTML），退回通用解析
+    return parseIpInfo(global.stdout);
   }
-  const res = await runQuiet('curl', ['--max-time', '5', '-sSf', IP_ECHO_DIRECT], {
-    channel,
-    timeoutMs: 8000,
-  });
-  if (res.code !== 0) return { ip: null, location: null };
-  return parseIpInfo(res.stdout);
 }
 
 /**
- * 网络体检：直连 + 代理。
- * 直连：curl --max-time 3 -sSf https://www.baidu.com
- * 代理：curl --max-time 5 -sSfL https://www.google.com
- * 两者全失败 → allFailed=true。
- * @returns {Promise<{direct:any, proxy:any, allFailed:boolean}>}
+ * 网络体检（**单路**）：
+ *   ① 基础连通：curl https://www.baidu.com
+ *   ② 境外可达：curl https://www.google.com —— TUN 分流是否真的生效，只有这一个信号
+ *   ③ 出口 IP / 归属地
+ * ①②任一可达即算网络正常（国内回显被规则拦掉时仍能给出结论）。
+ * @returns {Promise<{ok:boolean, ip:string|null, location:string|null, overseas:boolean, error?:any}>}
  */
 async function networkTest() {
-  /** @type {{ok:boolean, ip:string|null, location:string|null, error?:any}} */
-  const direct = { ok: false, ip: null, location: null };
-  /** @type {{ok:boolean, ip:string|null, location:string|null, error?:any}} */
-  const proxy = { ok: false, ip: null, location: null };
+  const [base, abroad] = await Promise.all([
+    runQuiet('curl', ['--max-time', '3', '-sSf', 'https://www.baidu.com'], { timeoutMs: 8000 }),
+    runQuiet('curl', ['--max-time', '5', '-sSfL', 'https://www.google.com'], { timeoutMs: 10000 }),
+  ]);
 
-  const dRes = await runQuiet(
-    'curl',
-    ['--max-time', '3', '-sSf', 'https://www.baidu.com'],
-    { channel: 'direct', timeoutMs: 8000 }
-  );
-  if (dRes.code === 0) {
-    direct.ok = true;
-    const info = await probeIp('direct');
-    direct.ip = info.ip;
-    direct.location = info.location;
-  } else {
-    direct.error = { code: exec.ERR.NET_UNREACHABLE, message: '直连网络异常' };
+  const out = {
+    ok: base.code === 0 || abroad.code === 0,
+    ip: null,
+    location: null,
+    overseas: abroad.code === 0,
+  };
+  if (!out.ok) {
+    out.error = { code: exec.ERR.NET_UNREACHABLE, message: '网络不通' };
+    return out;
   }
-
-  const pRes = await runQuiet(
-    'curl',
-    ['--max-time', '5', '-sSfL', 'https://www.google.com'],
-    { channel: 'proxy', timeoutMs: 10000 }
-  );
-  if (pRes.code === 0) {
-    proxy.ok = true;
-    const info = await probeIp('proxy');
-    proxy.ip = info.ip;
-    proxy.location = info.location;
-  } else {
-    proxy.error = { code: exec.ERR.NET_UNREACHABLE, message: '代理网络异常' };
-  }
-
-  // 两个通道用的回显服务不同（见 IP_ECHO_*），正常情况下 IP 必然不同；
-  // 若仍然相同，说明这条「代理」没把流量送出去（或客户端把该域名也分流成直连），值得提示。
-  if (direct.ok && proxy.ok && direct.ip && proxy.ip && direct.ip === proxy.ip) {
-    proxy.sameAsDirect = true;
-  }
-
-  return { direct, proxy, allFailed: !direct.ok && !proxy.ok };
+  const info = await probeIp();
+  out.ip = info.ip;
+  out.location = info.location;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -525,25 +372,14 @@ function rimeSnapshot() {
   };
 }
 
+/**
+ * Shell 快照：只报「是哪个 shell、rc 文件在哪」。
+ * 2026-11-30 起不再检查 proxy / unproxy 别名 —— 本应用不再往 rc 里写代理变量，也就没有
+ * 「别名缺失 / 格式不一致」这个概念了。
+ */
 function shellSnapshot() {
   const { kind, rcFile } = detectShell();
-  const text = rcFile ? readTextSafe(rcFile) : null;
-  const cfg = store.readBrewgo();
-  const analysis = analyzeRc(text, cfg.httpPort);
-
-  let status = 'ok';
-  if (kind === 'unknown') status = 'warn';
-  else if (analysis.present && !analysis.matchesExpected) status = 'warn';
-  else if (!analysis.present) status = 'warn';
-
-  return {
-    status,
-    kind,
-    rcFile,
-    aliasPresent: analysis.present,
-    aliasMatchesExpected: analysis.matchesExpected,
-    aliasIsMultiline: analysis.multiline,
-  };
+  return { status: kind === 'unknown' ? 'warn' : 'ok', kind, rcFile };
 }
 
 /**
@@ -596,20 +432,14 @@ async function buildSnapshot(gen) {
   const rime = rimeSnapshot();
   const shell = shellSnapshot();
 
-  const networkStatus = network.allFailed ? 'error' : ((network.direct.ok && network.proxy.ok) ? 'ok' : 'warn');
-
   const result = {
     platform: process.platform,
     arch: process.arch,
     nodeVersion: process.version,
     nodeBin: paths.NODE_BIN,
     brew,
-    network: {
-      status: networkStatus,
-      direct: network.direct,
-      proxy: network.proxy,
-      allFailed: network.allFailed,
-    },
+    // 单路体检结果（本机出网由 TUN 接管，不再分直连 / 代理两条）
+    network: { status: network.ok ? 'ok' : 'error', ...network },
     mirror: {
       status: 'ok',
       id: cfg.mirror,
@@ -619,11 +449,9 @@ async function buildSnapshot(gen) {
       label: cfg.mirrorRaw && cfg.mirrorRaw !== cfg.mirror ? `自定义（${cfg.mirrorRaw}）` : mirrorLabel(cfg.mirror),
       isCustom: !!(cfg.mirrorRaw && cfg.mirrorRaw !== cfg.mirror),
     },
-    proxyPorts: {
+    configFile: {
       status: cfg.exists ? 'ok' : 'warn',
-      http: cfg.httpPort,
-      socks5: cfg.socksPort,
-      configPath: paths.BREWGO_CONFIG,
+      path: paths.BREWGO_CONFIG,
       hadMirrorKey: cfg.hadMirrorKey,
     },
     shell,

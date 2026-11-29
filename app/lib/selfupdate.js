@@ -20,7 +20,6 @@ import * as paths from './paths.js';
 import * as store from './store.js';
 import * as exec from './exec.js';
 import * as git from './git.js';
-import { resolvePolicy } from './netpolicy.js';
 
 const { ERR, AppError } = exec;
 
@@ -35,11 +34,25 @@ const { ERR, AppError } = exec;
  */
 const CHECK_MIN_INTERVAL_MS = 30 * 1000;
 const CHECK_CACHE_KEY = 'selfupdate-check';
-/** 状态查询里的 fetch 超时（每个通道；runWithChannel 最多试两个通道） */
+/** 状态查询里的 fetch 超时 */
 const CHECK_FETCH_TIMEOUT_MS = 15_000;
 /** 更新动作里的 fetch / pull 超时 */
 const UPDATE_FETCH_TIMEOUT_MS = 90_000;
 const PULL_TIMEOUT_MS = 120_000;
+
+/**
+ * 跑一条 git 命令；**非零退出即抛错**。
+ * exec.run 只在 spawn 失败 / 超时 / 取消时 reject，退出码非零是正常 resolve ——
+ * 原先这层判断由 exec.runWithChannel 代劳，通道移除后必须显式补上。
+ * @param {Function} run exec.run 或步骤上下文的 ctx.exec.run
+ */
+async function gitOrThrow(run, desc, args, opts) {
+  const res = await run('git', args, opts);
+  if (res.code !== 0) {
+    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
+  }
+  return res;
+}
 
 /**
  * ★ 正在进行的远端检查（并发去重）。总览 15s 健康轮询、用户点「检查更新」与视图 refresh
@@ -173,7 +186,7 @@ async function computeRemote() {
   let fetchOk = false;
   let fetchError = null;
   try {
-    await exec.runWithChannel(resolvePolicy('proxy_first'), '检查 MacKit 更新', 'git', ['fetch', '--prune', 'origin'], {
+    await gitOrThrow(exec.run, '检查 MacKit 更新', ['fetch', '--prune', 'origin'], {
       cwd: paths.REPO_DIR, noMirror: true, timeoutMs: CHECK_FETCH_TIMEOUT_MS,
     });
     fetchOk = true;
@@ -274,7 +287,7 @@ function updateStep() {
       };
 
       ctx.log('info', '执行：git fetch --prune origin');
-      await ctx.exec.runWithChannel(resolvePolicy('proxy_first'), '拉取远端信息', 'git', ['fetch', '--prune', 'origin'], {
+      await gitOrThrow(ctx.exec.run, '拉取远端信息', ['fetch', '--prune', 'origin'], {
         cwd: paths.REPO_DIR, noMirror: true, timeoutMs: UPDATE_FETCH_TIMEOUT_MS, onLine,
       });
 
@@ -307,7 +320,7 @@ function updateStep() {
 
       ctx.log('info', '执行：git pull --ff-only');
       try {
-        await ctx.exec.runWithChannel(resolvePolicy('proxy_first'), '更新 MacKit', 'git', ['pull', '--ff-only'], {
+        await gitOrThrow(ctx.exec.run, '更新 MacKit', ['pull', '--ff-only'], {
           cwd: paths.REPO_DIR, noMirror: true, timeoutMs: PULL_TIMEOUT_MS, onLine,
         });
       } catch (err) {

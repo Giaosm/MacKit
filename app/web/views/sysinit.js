@@ -4,16 +4,15 @@
  * 语义移植自原 `shell/proxy.sh`（参考脚本已于 2026-09-16 从仓库移除）。
  *
  * 设计要点：
- *   - 单一数据源：GET /api/sysinit/state（shell / alias / git / gitForm / tokenExists / proxyPorts）
- *   - ① 代理别名：现有 vs 将写入 逐行 diff（POST /api/sysinit/alias/preview）→ 二次确认 → apply_alias
- *     「移除」只删 alias proxy/unproxy 定义块，注释行保留；多行自定义版给黄灯提示。
- *   - ② Git 全局配置：默认值取自 state.gitForm（后端生成，前端不写死任何个人信息）；只提交变更项。
- *   - ③ GitHub 凭据：Token 输入 type=password，提交后立即清空；绝不回显 / 不写浏览器本地存储 / 不进日志。
- *   - ④ 代理端口：1–65535 校验（非法值不生效）；保存后仅展示提示，绝不自动改 Git 代理。
+ *   - 单一数据源：GET /api/sysinit/state（shell / alias / git / gitForm / tokenExists）
+ *   - Git 全局配置：默认值取自 state.gitForm（后端生成，前端不写死任何个人信息）；只提交变更项。
+ *   - GitHub 凭据：Token 输入 type=password，提交后立即清空；绝不回显 / 不写浏览器本地存储 / 不进日志。
+ *
+ * ★ 2026-11-30 删除两张卡（出网改由系统层 TUN 分流后都成了冗余）：
+ *   - 「① 代理别名」：往 rc 写 `export http_proxy=127.0.0.1:<端口>` 在 TUN 下是多加一跳，
+ *     端口对不上（写死 7897，实际在 1082）时终端还会直接断网。本应用不再改动 shell 配置。
+ *   - 「④ 代理端口」：端口不再被任何代码读取。
  */
-
-/** 别名三选（与后端 apply_alias 的 mode 逐字一致） */
-const ALIAS_MODES = [['keep', '保留原样'], ['replace', '覆盖更新'], ['remove', '移除别名']];
 
 export default {
   id: 'sysinit',
@@ -21,7 +20,7 @@ export default {
 
   mount(root, ctx) {
     const { el, ui, api } = ctx;
-    const st = { data: null, gitInputs: new Map(), gitDraft: new Map(), userInput: null, tokenInput: null, computeChanges: () => [], portHint: '' };
+    const st = { data: null, gitInputs: new Map(), gitDraft: new Map(), userInput: null, tokenInput: null, computeChanges: () => [] };
     const head = el('div', { class: 'view-head' });
     const body = el('div');
     root.append(head, body);
@@ -37,74 +36,25 @@ export default {
 
     function render() {
       const d = st.data || {};
-      const sh = d.shell || {};
       head.innerHTML = '';
       head.append(
         el('div', {}, [
           el('h1', { text: '系统初始化' }),
-          el('div', { class: 'muted', text: `检测到 ${sh.kind || 'shell'}${sh.rcFile ? ' → 将操作 ' + sh.rcFile : '（未识别配置文件）'}` }),
+          el('div', { class: 'muted', text: 'Git 全局配置与 GitHub 凭据。出网由系统层（如 Shadowrocket 的 TUN）分流，本页不再改动 shell 配置或代理端口。' }),
         ]),
       );
       body.innerHTML = '';
-      body.append(aliasSection(d.alias || {}), gitSection(d.gitForm || [], d.git || {}), tokenSection(d), portSection(d.proxyPorts || {}));
+      body.append(gitSection(d.gitForm || [], d.git || {}), tokenSection(d));
     }
 
-    // ============================ ① 代理别名 ============================
-    function aliasSection(al) {
-      const nodes = [ui.statGrid([
-        ['现有别名', al.present ? (al.multiline ? '存在（多行自定义写法）' : '存在') : '未检测到'],
-        ['与标准写法', al.matchesExpected ? '一致' : '不一致'],
-      ], { max: 240 }), ui.detailLines([['配置文件', al.rcFile || '未识别']])];
-      if (al.present && !al.matchesExpected) {
-        nodes.push(el('div', { class: 'warn-box section', text: '⚠ 现有别名与标准写法不同，已展示实际内容供你核对——不会被静默覆盖。' }));
-        if (al.existing && al.existing.length) {
-          nodes.push(el('div', {}, [
-            el('div', { class: 'muted', text: '现有内容：' }),
-            el('div', { class: 'diff' }, al.existing.map((l) => el('div', { class: 'diff__line' }, [el('span', { class: 'diff__same', text: l })]))),
-          ]));
-        }
-      }
-      nodes.push(el('div', { class: 'muted section', text: '本应用不做自动备份，如需留存请先自行备份该文件；「移除」仅删除 alias proxy= / alias unproxy= 两个定义块，注释行不会被删除。' }));
-      const btns = el('div', { class: 'row' });
-      for (const [m, label] of ALIAS_MODES) {
-        btns.append(el('button', { class: `btn${m === 'keep' ? '' : m === 'replace' ? ' btn--primary' : ' btn--danger'}`, type: 'button', text: label, on: { click: () => onAlias(m) } }));
-      }
-      nodes.push(btns);
-      const src = al.rcFile ? `source ${al.rcFile}` : '';
-      nodes.push(el('div', { class: 'row section' }, [
-        el('span', { class: 'muted', text: '生效命令：' }),
-        el('code', { class: 'mono', text: src || '—' }),
-        el('button', { class: 'btn btn--sm', type: 'button', text: '复制', on: { click: () => ui.copy(src, '已复制生效命令') } }),
-      ]));
-      return ui.card('① 代理别名（proxy / unproxy）', el('div', {}, nodes), { light: al.matchesExpected ? 'ok' : 'warn' });
-    }
-
-    async function onAlias(mode) {
-      if (mode === 'keep') { ui.toast('ok', '已选择「保留原样」，未做任何修改'); return; }
-      let p;
-      try { p = await api('POST', '/api/sysinit/alias/preview', { mode }); }
-      catch (err) { ui.toast('err', err.message || '预览失败'); return; }
-      const ok = await ui.confirmDialog({
-        title: mode === 'replace' ? '确认覆盖更新代理别名' : '确认移除代理别名',
-        confirmLabel: mode === 'replace' ? '覆盖更新' : '移除',
-        body: el('div', {}, [
-          el('div', { class: 'muted', text: `配置文件：${p.rcFile || '—'}` }),
-          p.note ? el('div', { class: 'warn-box section', text: p.note }) : null,
-          el('div', { class: 'muted section', text: '逐行差异（+ 新增 / − 删除）：' }),
-          ui.diffView(p.diff || []),
-        ]),
-      });
-      if (ok) { try { await ctx.runTask('sysinit', 'apply_alias', { mode }, { confirm: true }); } catch { /* runTask 内部已 toast */ } }
-    }
-
-    // ============================ ② Git 全局配置 ============================
+    // ============================ Git 全局配置 ============================
     function gitSection(gitForm, git) {
       const rows = el('div', { class: 'card__rows' });
       st.gitInputs.clear();
       for (const f of gitForm) {
         const cur = f.current == null ? '' : String(f.current);
         // 优先回显用户草稿：done → load() → render() 会重建本卡，若只用服务端值，
-        // 「已填但未点应用」的用户名/邮箱会被静默清空（上轮只堵了 set_proxy_ports 一条路径）。
+        // 「已填但未点应用」的用户名/邮箱会被静默清空。
         const draft = st.gitDraft.has(f.key) ? st.gitDraft.get(f.key) : cur;
         const input = el('input', { type: 'text', value: draft, placeholder: f.placeholder || '', style: 'flex:1; min-width:180px', on: { input: (e) => { st.gitDraft.set(f.key, e.target.value); refreshGitHint(); } } });
         st.gitInputs.set(f.key, { input, current: cur, key: f.key });
@@ -121,8 +71,8 @@ export default {
       };
       const hint = el('div', { class: 'muted section' });
       refreshGitHint = () => { const n = st.computeChanges().length; hint.textContent = n ? `将修改 ${n} 项 / 跳过 ${st.gitInputs.size - n} 项（值未变化）` : '无变更项（所有输入与当前值一致）'; };
-      const card = ui.card('② Git 全局配置', el('div', {}, [
-        el('div', { class: 'muted', text: '默认值来自系统建议（用户名由当前账号生成、邮箱留空、代理端口由当前配置拼出），可自行修改。' }),
+      const card = ui.card('Git 全局配置', el('div', {}, [
+        el('div', { class: 'muted', text: '默认值来自系统建议（用户名由当前账号生成，邮箱留空），可自行修改；代理类键在 TUN 下通常应留空。' }),
         rows, hint,
         el('div', { class: 'row' }, [el('button', { class: 'btn btn--primary', type: 'button', text: '应用变更', on: { click: applyGit } })]),
       ]), { light: git.installed ? 'ok' : 'warn' });
@@ -146,7 +96,7 @@ export default {
       if (ok) { try { await ctx.runTask('sysinit', 'apply_git_config', { changes }, { confirm: true }); } catch { /* runTask 内部已 toast */ } }
     }
 
-    // ============================ ③ GitHub 凭据 ============================
+    // ============================ GitHub 凭据 ============================
     function tokenSection(d) {
       st.userInput = el('input', { type: 'text', placeholder: 'GitHub 用户名', style: 'min-width:180px', autocomplete: 'off' });
       st.tokenInput = el('input', { type: 'password', placeholder: 'ghp_…（不会回显）', style: 'min-width:240px', autocomplete: 'off' });
@@ -177,7 +127,7 @@ export default {
           },
         },
       });
-      return ui.card('③ GitHub 凭据', el('div', {}, [
+      return ui.card('GitHub 凭据', el('div', {}, [
         el('div', { class: 'muted', text: d.tokenExists ? '状态：🟢 检测到已有凭据' : '状态：⚠ 凭据缺失' }),
         steps,
         // 三个控件排一行：原先全塞在一条 .field__row 里，窗口一窄就换行，
@@ -193,50 +143,9 @@ export default {
       ]), { light: d.tokenExists ? 'ok' : 'warn' });
     }
 
-    // ============================ ④ 代理端口 ============================
-    function portSection(pp) {
-      const httpI = el('input', { type: 'number', min: '1', max: '65535', value: String(pp.http == null ? '' : pp.http), style: 'max-width:140px' });
-      const socksI = el('input', { type: 'number', min: '1', max: '65535', value: String(pp.socks5 == null ? '' : pp.socks5), style: 'max-width:140px' });
-      // 持久提示条（本卡片内的固定节点）：保存后只改它的文字与显隐，绝不整页 render()
-      // —— 整页重建会走 gitSection()，把用户已填但未应用的 Git 用户名/邮箱静默清空。
-      const hint = el('div', { class: 'warn-box section' });
-      const setHint = (text) => { st.portHint = text || ''; hint.textContent = text || ''; hint.hidden = !text; };
-      setHint(st.portHint);
-      const btn = el('button', {
-        class: 'btn btn--primary', type: 'button', text: '保存端口',
-        on: {
-          click: async () => {
-            const bad = !ui.portOk(httpI.value.trim()) || !ui.portOk(socksI.value.trim());
-            const h = ui.portOk(httpI.value.trim()) ? Number(httpI.value) : pp.http;
-            const s = ui.portOk(socksI.value.trim()) ? Number(socksI.value) : pp.socks5;
-            if (bad) ui.toast('warn', '非法端口输入已忽略并保持原值（需 1–65535 的整数）');
-            setHint('');
-            try { await ctx.runTask('sysinit', 'set_proxy_ports', { httpPort: h, socksPort: s }); }
-            catch { /* runTask 内部已 toast */ }
-            // 保存后仅展示提示，绝不自动调用 apply_git_config
-            try {
-              const e = await ctx.refreshEnv(true);
-              const gp = e.git && e.git.httpProxy;
-              const want = `http://127.0.0.1:${h}`;
-              if (gp && gp !== want) setHint(`Git 全局代理仍为 ${gp}，如需同步请在下方 Git 配置中修改`);
-              else if (!gp) setHint(`Git 全局代理未设置；如需使用请在下方 Git 配置中设为 ${want}`);
-            } catch { /* 体检失败忽略 */ }
-          },
-        },
-      });
-      return ui.card('④ 代理端口', el('div', {}, [
-        el('div', { class: 'field__row' }, [el('span', { class: 'muted', style: 'width:120px', text: 'HTTP 端口' }), httpI]),
-        el('div', { class: 'field__row section' }, [el('span', { class: 'muted', style: 'width:120px', text: 'SOCKS5 端口' }), socksI]),
-        el('div', { class: 'muted', text: '非纯数字或超出 1–65535 的输入将被忽略并保持原值。' }),
-        el('div', { class: 'row section' }, [btn]),
-        hint,
-      ]));
-    }
-
     // 任务结束后刷新状态（别名 / Git / Token 状态可能变化）
-    // ★ set_proxy_ports 除外：端口卡自己就地更新提示，整页 load() 会按服务端值重建 Git
-    //   输入框 —— 用户「已填但未点应用」的用户名/邮箱会被静默丢弃（2026-09-19 修）。
-    ctx.on('done', (t) => { if (t && t.module === 'sysinit' && t.action !== 'set_proxy_ports') load(); });
+    // Git 输入框的草稿由 st.gitDraft 兜住：render 重建时优先回显用户已填但未应用的值。
+    ctx.on('done', (t) => { if (t && t.module === 'sysinit') load(); });
 
     load();
   },

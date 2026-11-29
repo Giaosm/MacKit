@@ -7,8 +7,8 @@
  * 从远程列出 / 下载 / 删除。`applyPayloadSteps` 是「把信封应用到本机」的唯一实现。
  *
  * 备份内容（全部小体量文本；词库 / 模型等大文件不打包，导入后按需重新下载）：
- *   - mackit  : MacKit 设置（channel 全局通道 / autoFallback / autoCleanup）
- *   - brewgo  : ~/.brewgo_config（HTTP / SOCKS5 代理端口、镜像源）
+ *   - mackit  : MacKit 设置（autoCleanup；网络通道已移除）
+ *   - brewgo  : ~/.brewgo_config（镜像源；端口字段 2026-11-30 移除）
  *   - git     : Git 全局配置（sysinit 白名单 6 键，仅记录非空值）
  *   - github  : 钥匙串 GitHub 凭据（**明文 Token**，用户已确认打入；绝不写日志）
  *   - rime    : Rime 目录下全部 *.custom.yaml 原文（外观 squirrel.custom.yaml、
@@ -159,14 +159,12 @@ async function collectData(ctx) {
   // 用户词典要跑 rime_dict_manager（子进程），放在最后收集，失败只降级不中断备份
   const userDicts = await collectUserDicts(ctx);
   return {
-    // 全局网络通道档位一并备份（2026-11-26 起就一个键）：换电脑 / 重装后不用重设。
-    mackit: {
-      channel: mackit.channel,
-      autoFallback: mackit.autoFallback, autoCleanup: mackit.autoCleanup,
-    },
+    // 只剩 autoCleanup（2026-11-30：网络通道 / 自动降级已随通道体系移除）
+    mackit: { autoCleanup: mackit.autoCleanup },
     // mirrorRaw 一并备份：自定义镜像（枚举外的自建源 / URL）只存在原始行里，
     // 只带枚举 mirror 的话「备份 → 恢复」会把它悄悄改写成 official。
-    brewgo: { httpPort: brewgo.httpPort, socksPort: brewgo.socksPort, mirror: brewgo.mirror, mirrorRaw: brewgo.mirrorRaw },
+    // 只有镜像源（端口 2026-11-30 移除：不再被任何代码读取）
+    brewgo: { mirror: brewgo.mirror, mirrorRaw: brewgo.mirrorRaw },
     git: gitCfg,
     github: await git.readCredential(),
     // userDicts：用户词典文本（个人词频 / 自造词）。唯一无法重建的数据，优先级最高。
@@ -305,17 +303,19 @@ function applyPayloadSteps(getPayload) {
       run: async (ctx) => {
         const { data } = validatePayload(getPayload());
         if (!data.mackit || typeof data.mackit !== 'object') { ctx.log('info', '备份中无 MacKit 设置，跳过'); return; }
+        // writeMackit 只认已知键：旧信封里的 channel / autoFallback 会被忽略
         store.writeMackit(data.mackit);
-        ctx.log('ok', 'MacKit 设置已恢复（网络通道 / 失败降级 / 自动清理缓存）');
+        ctx.log('ok', 'MacKit 设置已恢复（自动清理缓存）');
       },
     },
     {
-      id: 'brewgo', title: '恢复代理端口与镜像',
+      id: 'brewgo', title: '恢复镜像源',
       run: async (ctx) => {
         const { data } = validatePayload(getPayload());
-        if (!data.brewgo || typeof data.brewgo !== 'object') { ctx.log('info', '备份中无代理端口配置，跳过'); return; }
+        if (!data.brewgo || typeof data.brewgo !== 'object') { ctx.log('info', '备份中无镜像源配置，跳过'); return; }
+        // 旧信封里的 httpPort / socksPort 会被 normalizeBrewgoInput 忽略
         const b = store.writeBrewgo(data.brewgo);
-        ctx.log('ok', `已恢复 ~/.brewgo_config：HTTP=${b.httpPort}, SOCKS5=${b.socksPort}, MIRROR=${b.mirror}`);
+        ctx.log('ok', `已恢复 ~/.brewgo_config：MIRROR=${b.mirror || '(未变)'}`);
       },
     },
     {

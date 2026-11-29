@@ -33,7 +33,6 @@ import * as paths from './paths.js';
 import * as store from './store.js';
 import * as exec from './exec.js';
 import * as env from './env.js';
-import { bareChannel, policyForHost, policyForUrl, resolvePolicy } from './netpolicy.js';
 import { compare } from './version.js';
 // cask 应用版本判定（读 .app 真实版本 / 判「是否就是这一版」/ 探上游版本）已抽到独立文件：
 // 那一段是两次事故（反向降级、升级漏报）的发源地，单独放便于 test/cask-version.test.js 直接测纯函数。
@@ -68,74 +67,28 @@ const UPGRADE_TIMEOUT = 1_800_000;
 const lineList = paths.lines;
 
 function cfg() {
-  try { return store.readMackit(); } catch { return { autoFallback: true }; }
+  try { return store.readMackit(); } catch { return {}; }
 }
 
-// ------------------------------ 通道策略（见 lib/netpolicy.js） ------------------------------
+// ------------------------------ 命令执行 ------------------------------
 /**
- * brew 模块在 auto 档位下的策略：按目标主机判。
- * 规则本身与全部档位语义都在 lib/netpolicy.js（唯一事实源），这里只负责「算出自动档该走哪条」。
+ * 跑一条 brew 命令，把输出逐行灌进任务日志；非零退出即抛错。
  *
- * ★ 逐项升级 / 安装**不走这里** —— 那条路径的用户点了「代理 / 直连」按钮，必须按点击执行
- *   （用户明确要求，模块档位不得覆盖），见 upgrade_one_by_one / installSteps。
+ * ★ 2026-11-30：不再有「代理 / 直连」两条通道，也没有「换通道再试一次」。
+ *   本机出网由 Shadowrocket 的 TUN 在内核层分流，exec 层还统一摘掉了宿主代理变量
+ *   （见 exec.stripProxyEnv）—— 一条通道就够，失败就是真失败，如实报错比静默重试有用。
  */
-function brewAutoPolicy(target) {
-  return typeof target === 'string' && /[:/]/.test(target) ? policyForUrl(target) : policyForHost(target);
-}
-
-/**
- * brew 模块最终策略 = 模块档位（默认 auto）→ auto 时按目标主机。
- * @param {string} target URL 或主机名
- * @returns {'proxy_first'|'direct_first'}
- */
-function brewPolicy(target) {
-  return resolvePolicy(brewAutoPolicy(target));
-}
-
-/**
- * 当前 brew 仓库远端（受「设置 → 镜像源」影响）对应的自动策略。
- * 官方（或无 MIRROR 行）远端即 github.com → 代理优先；国内镜像 / 自定义镜像 → 按主机判（通常直连优先）。
- * 之所以读文件原值（mirrorRaw）而不是枚举值：自建镜像只有原值能反映真实远端。
- * @returns {'proxy_first'|'direct_first'}
- */
-function policyForMirror() {
-  let raw = '';
-  try { raw = String(store.readBrewgo().mirrorRaw || '').trim(); } catch { /* ignore */ }
-  const auto = (raw && raw !== 'official')
-    ? policyForUrl(exec.MIRROR_REMOTES[raw] || raw)
-    : 'proxy_first'; // 官方：brew 远端 = github.com
-  return resolvePolicy(auto);
-}
-
-/**
- * 按 autoFallback 开关决定「多通道尝试」还是「单通道」。
- * autoFallback=false 时只试首选通道并失败即终止。
- */
-async function runPolicy(ctx, policy, desc, args, opts = {}) {
-  const c = cfg();
-  const onAttempt = (ch, phase) => {
-    const label = ch === 'proxy' ? '代理' : '直连';
-    if (phase === 'try') ctx.log('info', `尝试${label}执行: ${desc} ...`);
-    else if (phase === 'ok') ctx.log('ok', `${desc} 成功 (使用${label})`);
-    else ctx.log('warn', `${desc} 失败，尝试另一种方式...`);
-  };
-  const common = {
+async function brewRun(ctx, desc, args, opts = {}) {
+  const res = await ctx.exec.run('brew', args, {
     env: BREW_ENV,
     timeoutMs: UPGRADE_TIMEOUT,
     onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
     ...opts,
-  };
-  if (c.autoFallback === false) {
-    const channel = policy === 'proxy_first' ? 'proxy' : 'direct';
-    ctx.log('info', `尝试${channel === 'proxy' ? '代理' : '直连'}执行: ${desc} ...`);
-    const res = await ctx.exec.run('brew', args, { ...common, channel });
-    if (res.code !== 0) throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr));
-    ctx.setChannel(channel);
-    ctx.log('ok', `${desc} 成功 (使用${channel === 'proxy' ? '代理' : '直连'})`);
-    return { ...res, channel };
+  });
+  if (res.code !== 0) {
+    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
   }
-  const res = await ctx.exec.runWithChannel(policy, desc, 'brew', args, { ...common, onAttempt });
-  ctx.setChannel(res.channel);
+  ctx.log('ok', `${desc} 成功`);
   return res;
 }
 
@@ -310,7 +263,7 @@ export async function repairStaleGitState(ctx, opts = {}) {
  * 只服务 brew_update（upgrade / install 带 HOMEBREW_NO_AUTO_UPDATE=1，不触碰仓库）。
  * @param {{log:(level:string,text:string)=>void, exec:{run:Function}}} ctx
  */
-async function runPolicyWithSelfHeal(ctx) {
+async function brewUpdateWithSelfHeal(ctx) {
   const args = ['update'];
   // ★ 与「元数据自动同步」互斥（2026-09-25 修）：refreshBrewMeta 的「有任务在跑就跳过」只判
   //   提交那一刻的状态，而且它自己不占 runner 队列 —— 自动同步启动后的 2~3s 窗口里点
@@ -322,7 +275,7 @@ async function runPolicyWithSelfHeal(ctx) {
     try { await metaState.inflight; } catch { /* 它失败不影响我们自己的更新 */ }
   }
   try {
-    await runPolicy(ctx, policyForMirror(), 'Homebrew 更新', args);
+    await brewRun(ctx, 'Homebrew 更新', args);
     markMetaRefreshed(); // `brew update` 成功 = 元数据已是最新，记时间戳避免启动自动同步再跑一遍
   } catch (err) {
     if (!looksLikeStaleGitLock(err)) throw err;
@@ -332,7 +285,7 @@ async function runPolicyWithSelfHeal(ctx) {
     ctx.log('warn', `上次更新被中断，留下了 git 锁（${names.join('、')}）—— 自动修复后重试`);
     await repairStaleGitState(ctx, { report });
     try {
-      await runPolicy(ctx, policyForMirror(), 'Homebrew 更新', args);
+      await brewRun(ctx, 'Homebrew 更新', args);
       markMetaRefreshed();
       ctx.log('ok', '已自动修复 Homebrew 仓库的陈旧锁并完成更新');
     } catch (retryErr) {
@@ -549,10 +502,10 @@ async function queryCaskOutdated() {
   const cands = [...meta.values()].filter((m) => m.autoUpdates && m.appTarget);
   const upstream = [];
   await Promise.all(cands.map(async (m) => {
-    let latest = m.repo ? await probeUpstreamTag(m.repo, brewPolicy) : null;
+    let latest = m.repo ? await probeUpstreamTag(m.repo) : null;
     let source = latest ? 'github' : null;
     if (!latest) {
-      const tag = await probeAppcastLatest(await readAppFeedUrl(m.appTarget), brewPolicy);
+      const tag = await probeAppcastLatest(await readAppFeedUrl(m.appTarget));
       if (tag) { latest = tag; source = 'appcast'; }
     }
     if (!latest || compare(latest, m.version) <= 0) return;   // 上游没超过 cask → 无话可说
@@ -885,28 +838,15 @@ function writeIndexCache(kind, items) {
  * ★ 必须用 `curl -o 临时文件` 落盘再读：exec 层 stdout 捕获上限 4MB，
  *   而 cask.json 约 18MB、formula.json 约 32MB，走 stdout 会被静默截断导致 JSON 解析失败（2026-09-16 实测踩坑）。
  * ★ `--compressed` 让 curl 协商 gzip：formula.json 32MB→5MB、cask.json 18MB→2MB，首次搜索明显更快。
- * ★ 通道由 **brewPolicy(url)** 决定（2026-09-22 修正，原为写死 direct_first）：
- *   模块档位（顶部下拉，默认 auto）优先，auto 时按目标主机 —— 官方源 URL 是 formulae.brew.sh，
- *   它是 GitHub Pages，故走**代理优先**（实测直连 ~20KB/s、代理 ~1.4~3.4MB/s，差 35~150 倍）；
- *   换了国内镜像源则地址是国内域名 → 自动直连优先。
- *   旧写法的问题：`direct_first` 只在**失败**时才换通道，而直连是「慢但成功」，
- *   于是永远走最慢那条 —— 实测 cask 137s / formula 304s（后者已贴着 --max-time）。
- * ★ 双向兜底走本函数自管的两段尝试，**不用 runWithChannel**：它的换通道只看「非零退出码」，
- *   而两条通道用的是同一个 --max-time，首选通道卡住就得先等满整个预算才换（实测最坏白等 10 分钟）。
- *   这里改成「首选通道有限预算 + 兜底通道充足预算」，且**超时也换通道**（下载场景下卡住就等于此路不通）。
+ * ★ 通道不再由本函数决定（2026-11-30）：本机出网由 Shadowrocket 的 TUN 在内核层分流，
+ *   官方源 formulae.brew.sh 走不走代理由分流规则说了算。想加速就换国内镜像源（MIRROR），
+ *   那条路才是「换下载源」，和路由无关。
  */
 
-/** 索引下载：首选通道的预算（秒）。正常走对通道只需 1~2s，给 180s 只是给「慢但能通」留余量。 */
-const INDEX_TRY_TIMEOUT_S = 180;
-/** 兜底通道的预算（秒）：它后面没有第三次尝试，「没配代理 + 直连慢」的用户只能靠它下完。 */
-const INDEX_LAST_TIMEOUT_S = 600;
-/**
- * 「刷新索引」这一步的**硬超时**（runner 侧）必须 ≥ 两次尝试的预算之和，否则兜底通道永远跑不完：
- * 180 + 600 秒（+30s 余量）≈ 13.5 分钟。2026-09-25 修：此前是写死的 320_000 —— 首选通道慢时
- * 兜底通道实际只剩 ~140s，而且硬超时会让该步直接判 `fail`（不是注释里承诺的 `skip`，
- * 因为 runner 的 Promise.race 先落定，refreshIndexStep 的 SKIP 转换来不及生效）。
- */
-const INDEX_STEP_TIMEOUT_MS = (INDEX_TRY_TIMEOUT_S + INDEX_LAST_TIMEOUT_S) * 1000 + 30_000;
+/** 索引下载预算（秒）：官方源走 TUN 后 1~3MB/s，5MB 的 formula.json 一般 2~30s；600s 是给「慢但能通」留的余量。 */
+const INDEX_TIMEOUT_S = 600;
+/** 「刷新索引」这一步的**硬超时**（runner 侧）必须 ≥ 下载预算，否则下载永远跑不完。 */
+const INDEX_STEP_TIMEOUT_MS = INDEX_TIMEOUT_S * 1000 + 30_000;
 
 async function downloadIndex(kind, deps = {}) {
   const spec = KIND_SPEC[normKind(kind)];
@@ -914,41 +854,27 @@ async function downloadIndex(kind, deps = {}) {
   // ★ 临时文件名必须唯一（2026-09-21）：一键刷新索引与「搜索触发的按需下载」可能同时进行，
   //   固定用 `<索引>.download` 会让两个 curl 写同一个文件、先结束者删掉对方正在读的内容。
   const tmpFile = `${indexPath(kind)}.${process.pid}-${crypto.randomBytes(3).toString('hex')}.download`;
-  // 单通道执行器（任务步骤注入 ctx.exec.run：自动带 AbortSignal 与 lane，可取消）。
+  // 执行器（任务步骤注入 ctx.exec.run：自动带 AbortSignal 与 lane，可取消）。
   const run = typeof deps.run === 'function' ? deps.run : exec.run;
   const log = typeof deps.log === 'function' ? deps.log : () => {};
   const t0 = Date.now();
-  const order = brewPolicy(url) === 'proxy_first' ? ['proxy', 'direct'] : ['direct', 'proxy'];
-  // 尊重「设置 → 自动降级」开关：关掉就只试首选通道（与 runPolicy 的单通道语义保持一致）。
-  // 此前这里直接走 runWithChannel，会无视该开关强行两条通道都试 —— 用户关了却照旧降级。
-  const attempts = cfg().autoFallback === false ? order.slice(0, 1) : order;
   log('info', `下载最新元数据：${url}（约 2~5MB；可点「取消任务」中断）`);
   try {
-    let lastErr = null;
-    let downloaded = false;
-    for (let i = 0; i < attempts.length && !downloaded; i++) {
-      const channel = attempts[i];
-      const label = channel === 'proxy' ? '代理' : '直连';
-      const isLast = i === attempts.length - 1;
-      const budgetS = isLast ? INDEX_LAST_TIMEOUT_S : INDEX_TRY_TIMEOUT_S;
-      log('info', `尝试${label}下载 ${spec.label} 索引 ...`);
-      try {
-        const res = await run('curl', [
-          '-fsSL', '--compressed', '--connect-timeout', '15', '--max-time', String(budgetS),
-          '-o', tmpFile, url,
-        ], { channel, timeoutMs: budgetS * 1000 + 20_000, env: { HOMEBREW_NO_ENV_HINTS: '1' } });
-        if (res.code === 0) { log('ok', `${spec.label} 索引下载成功（${label}）`); downloaded = true; break; }
-        lastErr = new AppError(ERR.CMD_FAILED, `${label}下载 ${spec.label} 索引失败`, paths.tailLines(res.stderr || res.stdout));
-        log('warn', `${label}下载失败（exit=${res.code}）`);
-      } catch (err) {
-        // 用户取消：立即停止，绝不换通道重试（否则任务压根停不下来）
-        if (err && err.code === ERR.CANCELLED) throw err;
-        lastErr = err;
-        log('warn', `${label}下载失败（${(err && err.message) || err}）`);
-      }
-      if (!isLast) log('warn', `改用另一条通道继续 ...`);
+    let res;
+    try {
+      res = await run('curl', [
+        '-fsSL', '--compressed', '--connect-timeout', '15', '--max-time', String(INDEX_TIMEOUT_S),
+        '-o', tmpFile, url,
+      ], { timeoutMs: INDEX_TIMEOUT_S * 1000 + 20_000, env: { HOMEBREW_NO_ENV_HINTS: '1' } });
+    } catch (err) {
+      if (err && err.code === ERR.CANCELLED) throw err; // 用户取消：别再包一层「下载失败」
+      throw err instanceof AppError ? err
+        : new AppError(ERR.NET_UNREACHABLE, `${spec.label} 索引下载失败`, String((err && err.message) || err));
     }
-    if (!downloaded) throw lastErr || new AppError(ERR.NET_UNREACHABLE, `${spec.label} 索引下载失败`);
+    if (res.code !== 0) {
+      throw new AppError(ERR.CMD_FAILED, `${spec.label} 索引下载失败`, paths.tailLines(res.stderr || res.stdout));
+    }
+    log('ok', `${spec.label} 索引下载完成`);
     const raw = fs.readFileSync(tmpFile, 'utf8');
     const items = buildSlimIndex(raw, kind);
     if (items.length < spec.minCount) {
@@ -1121,19 +1047,15 @@ function shellenvStep() {
   };
 }
 
-/** 下载官方安装脚本到缓存目录（走通道兜底：优先直连，走不通换代理 —— 与 downloadIndex 同口径）。 */
+/** 下载官方安装脚本到缓存目录（多地址兜底：官方 → jsDelivr 等备用源）。 */
 async function downloadInstallScript(ctx) {
   const target = path.join(paths.CACHE_DIR, 'homebrew-install.sh');
   let lastErr = null;
   for (const url of INSTALL_SCRIPT_URLS) {
     try {
       ctx.log('info', `下载官方安装脚本：${url}`);
-      // ★ 2026-09-25 修：此前写死 `channel: 'proxy'`，两个备用地址都只在代理通路上重试 ——
-      //   没开代理的用户即使直连完全可用也永远装不上 Homebrew；而 jsDelivr 那条备用地址
-      //   本来就是给国内直连准备的，被写死的通道废掉了（autoFallback 开关对它也无效）。
-      //   现在每个地址都走 runWithChannel：目标主机 → 策略（GitHub 系代理优先，jsDelivr 直连优先），
-      //   且任一路走不通会自动换另一条。
-      await ctx.exec.runWithChannel(brewPolicy(url), `下载官方安装脚本（${url}）`, 'curl',
+      // 每个地址独立试一次：通道由 TUN 决定，这里只剩「换镜像地址」这一层兜底。
+      await ctx.exec.run('curl',
         ['-fsSL', '--max-time', '120', '-o', target, url],
         {
           timeoutMs: 150_000,
@@ -1183,20 +1105,7 @@ function homebrewInstallSteps() {
         };
         let res;
         try {
-          if (cfg().autoFallback === false) {
-            ctx.log('info', '尝试代理执行: Homebrew 安装 ...');
-            res = await ctx.exec.run(paths.BASH_BIN, [scriptPath], { ...common, channel: 'proxy' });
-            ctx.setChannel('proxy');
-          } else {
-            const onAttempt = (ch, phase) => {
-              const label = ch === 'proxy' ? '代理' : '直连';
-              if (phase === 'try') ctx.log('info', `尝试${label}执行: Homebrew 安装 ...`);
-              else if (phase === 'ok') ctx.log('ok', `Homebrew 安装 成功 (使用${label})`);
-              else ctx.log('warn', `Homebrew 安装 失败，尝试另一种方式...`);
-            };
-            res = await ctx.exec.runWithChannel('proxy_first', 'Homebrew 安装', paths.BASH_BIN, [scriptPath], { ...common, onAttempt });
-            ctx.setChannel(res.channel);
-          }
+          res = await ctx.exec.run(paths.BASH_BIN, [scriptPath], common);
         } finally {
           try { fs.rmSync(askpass, { force: true }); } catch { /* ignore */ }
         }
@@ -1220,18 +1129,13 @@ function homebrewInstallSteps() {
 /**
  * 为 install_casks / install_formulae 生成「每目标一步」的安装步骤。
  *
- * ★ 每一项都必须**显式**带 mode（'proxy' | 'direct'）：与「逐项升级」同口径，非法 / 缺失
- *   一律记为该步 skip，绝不替用户默认成直连 —— 否则调用方漏传一个字段，后端就会悄悄用
- *   直连去下一个几百 MB 的 cask，而用户以为自己选的通道生效了。
+ * 每项只需要 { name }：通道由系统层（TUN）决定，前端不再逐项选「代理 / 直连」。
  */
 function installSteps(items, kind) {
   const spec = KIND_SPEC[normKind(kind)];
   const re = tokenRe(spec.kind);
   const list = (Array.isArray(items) ? items : [])
-    .map((it) => ({
-      name: String((it && it.name) || '').trim(),
-      mode: it && (it.mode === 'proxy' || it.mode === 'direct') ? it.mode : null,
-    }))
+    .map((it) => ({ name: String((it && it.name) || '').trim() }))
     .filter((it) => it.name && re.test(it.name));
   if (list.length === 0) {
     return [{ id: 'noop', title: '无可安装项', run: async (ctx) => { ctx.log('warn', `未指定要安装的 ${spec.label}`); } }];
@@ -1240,22 +1144,7 @@ function installSteps(items, kind) {
     id: `install_${i}`, title: `安装 ${it.name}`,
     timeoutMs: UPGRADE_TIMEOUT,
     run: async (ctx) => {
-      if (!it.mode) throw new AppError(ERR.SKIP, `未指定「代理 / 直连」通道，已跳过 ${it.name}`);
-      const label = `${it.name} ${it.mode === 'proxy' ? '代理' : '直连'}安装`;
-      const args = ['install', spec.brewFlag, it.name];
-      const c = cfg();
-      if (c.autoFallback === false) {
-        ctx.log('info', `尝试${it.mode === 'proxy' ? '代理' : '直连'}执行: ${label} ...`);
-        const res = await ctx.exec.run('brew', args, {
-          env: BREW_ENV, timeoutMs: UPGRADE_TIMEOUT, channel: it.mode,
-          onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
-        });
-        ctx.setChannel(it.mode);
-        if (res.code !== 0) { ctx.log('error', `${label} 失败`); throw new AppError(ERR.CMD_FAILED, `${label} 失败`); }
-        ctx.log('ok', `${label} 成功`);
-        return;
-      }
-      await runPolicy(ctx, it.mode === 'proxy' ? 'proxy_first' : 'direct_first', label, args);
+      await brewRun(ctx, `安装 ${it.name}`, ['install', spec.brewFlag, it.name]);
     },
   }));
   // 与逐项升级一致：开启「自动清理」时，安装结束后追加一次缓存清理（不计入成功数）
@@ -1268,8 +1157,7 @@ function installSteps(items, kind) {
  *
  * 语义：索引是**尽力而为**的附加收益 —— 本体更新成功才是用户的主要目的，所以索引失败只记
  * warn 并让本步落到 `skip`（runner 的 SKIP 机制），任务整体仍算成功；日志里明确写「可重试」。
- * 注入 ctx.exec.run（单通道）：通道选择与双向兜底都由 downloadIndex 自管（见那里的注释），
- * 这里只负责把本步的 AbortSignal 与 lane 带上（可取消）。
+ * 注入 ctx.exec.run：只为把本步的 AbortSignal 与 lane 带上（可取消）。
  * @param {object} ctx 步骤上下文
  * @param {'cask'|'formula'} kind
  */
@@ -1464,7 +1352,7 @@ export function brewMetaStatus() {
  * @param {{force?:boolean, maxAgeMs?:number, run?:Function, isBusy?:Function,
  *          log?:(level:string,text:string)=>void}} [opts]
  *   run / isBusy 可注入：`run` 让调用方（如「一键更新」动作）把 `brew update` 计入自己那一步的
- *   取消信号与通道策略；`isBusy` 让任务内的调用方跳过「有任务在跑就不动」这条判据
+ *   取消信号；`isBusy` 让任务内的调用方跳过「有任务在跑就不动」这条判据
  *   —— 否则任务自己就会把自己挡在门外。
  * @returns {Promise<{ok?:boolean, skipped?:string, error?:string}&object>}
  */
@@ -1475,7 +1363,7 @@ export async function refreshBrewMeta(opts = {}) {
   const isBusy = typeof opts.isBusy === 'function' ? opts.isBusy : runnerIsBusy;
   const run = typeof opts.run === 'function'
     ? opts.run
-    : (policy, desc, bin, args, o) => exec.runWithChannel(policy, desc, bin, args, o);
+    : (desc, bin, args, o) => exec.run(bin, args, o);
 
   const c = cfg();
   if (c.brewAutoRefreshMeta === false && !force) return { skipped: 'disabled', ...brewMetaStatus() };
@@ -1491,7 +1379,7 @@ export async function refreshBrewMeta(opts = {}) {
       // 先说明「可能在等什么」：官方源索引整包 3.86 MB（解压 16 MB），慢线路要几分钟，
       // 不写出来用户只会看到界面转圈，误以为卡死。
       log('info', '正在同步 Homebrew 元数据（brew update；官方 API 索引较大时可能需要几分钟）');
-      await run(policyForMirror(), '同步 Homebrew 元数据', 'brew', ['update'], { timeoutMs: META_TIMEOUT_MS, env: BREW_ENV });
+      await run('同步 Homebrew 元数据', 'brew', ['update'], { timeoutMs: META_TIMEOUT_MS, env: BREW_ENV });
       markMetaRefreshed(); // 时间戳 + 清失败状态（唯一实现点，别再各写一份）
       log('ok', '已同步 Homebrew 元数据（brew update）');
       // 作废环境体检缓存：下一次 /api/env 就会用新元数据重算「可更新 N 项」
@@ -1542,7 +1430,7 @@ const actions = {
     steps: (params) => {
       const plans = [{
         id: 'brew_update', title: '更新 Homebrew 本体（含元数据）', timeoutMs: UPGRADE_TIMEOUT,
-        run: async (ctx) => { await runPolicyWithSelfHeal(ctx); },
+        run: async (ctx) => { await brewUpdateWithSelfHeal(ctx); },
       }];
       if (params && params.refreshIndex === false) return plans;
       for (const kind of ['cask', 'formula']) {
@@ -1557,25 +1445,20 @@ const actions = {
     },
     finalize: finalizeSync,
   },
-  /** 逐项选择通道升级（A6：由 params.items 动态生成步骤，非 stdin） */
+  /** 逐项升级（由 params.items 动态生成步骤，非 stdin；item 只需 { name, kind }） */
   upgrade_one_by_one: {
-    title: '逐项选择通道升级',
+    title: '逐项升级',
     steps: (params) => {
       const items = Array.isArray(params.items) ? params.items : [];
       if (items.length === 0) {
-        return [{ id: 'noop', title: '无可升级项', run: async (ctx) => { ctx.log('warn', '无任何可更新的项，无需逐项选择'); } }];
+        return [{ id: 'noop', title: '无可升级项', run: async (ctx) => { ctx.log('warn', '无任何可更新的项'); } }];
       }
       const plans = items.map((it, i) => {
         const kind = it.kind === 'cask' ? 'cask' : 'formula';
-        const mode = it.mode === 'proxy' ? 'proxy' : (it.mode === 'direct' ? 'direct' : 'skip');
         return {
           id: `item_${i}`, title: `${it.name}`,
           timeoutMs: UPGRADE_TIMEOUT,
           run: async (ctx) => {
-            if (mode === 'skip') {
-              ctx.log('warn', `已跳过 ${it.name}`);
-              throw new AppError(ERR.SKIP, `已跳过 ${it.name}`);
-            }
             if (!tokenRe(kind).test(it.name)) {
               ctx.log('error', `名称不合法（含 brew 选项或非法字符），已跳过：${it.name}`);
               throw new AppError(ERR.SKIP, `名称不合法：${it.name}`);
@@ -1586,20 +1469,7 @@ const actions = {
             const args = ['upgrade'];
             if (kind === 'cask') args.push('--cask');
             args.push(it.name);
-            const label = `${it.name} ${mode === 'proxy' ? '代理' : '直连'}更新`;
-            const c = cfg();
-            if (c.autoFallback === false) {
-              ctx.log('info', `尝试${mode === 'proxy' ? '代理' : '直连'}执行: ${label} ...`);
-              const res = await ctx.exec.run('brew', args, {
-                env: BREW_ENV, timeoutMs: UPGRADE_TIMEOUT, channel: mode,
-                onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
-              });
-              ctx.setChannel(mode);
-              if (res.code !== 0) { ctx.log('error', `${label} 失败`); throw new AppError(ERR.CMD_FAILED, `${label} 失败`); }
-              ctx.log('ok', `${label} 成功`);
-              return;
-            }
-            await runPolicy(ctx, mode === 'proxy' ? 'proxy_first' : 'direct_first', label, args);
+            await brewRun(ctx, `更新 ${it.name}`, args);
           },
         };
       });

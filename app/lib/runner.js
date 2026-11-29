@@ -102,7 +102,6 @@ function makeBaseCtx(rec) {
     taskId: rec.task.id,
     signal: rec.controller.signal,
     log: (level, text) => pushLog(rec, level, text),
-    setChannel: () => { /* steps() 阶段无当前步骤，忽略 */ },
     exec,
   };
 }
@@ -116,7 +115,6 @@ function makeStepCtx(rec, step, stepSignal) {
   const boundExec = {
     ...exec,
     run: (bin, args, opts = {}) => exec.run(bin, args, { signal: stepSignal, ...opts }),
-    runWithChannel: (policy, desc, bin, args, opts = {}) => exec.runWithChannel(policy, desc, bin, args, { signal: stepSignal, ...opts }),
     osascriptAdmin: (shellCmd, opts = {}) => exec.osascriptAdmin(shellCmd, { signal: stepSignal, ...opts }),
     openInFinder: (dir, opts = {}) => exec.openInFinder(dir, { signal: stepSignal, ...opts }),
   };
@@ -125,7 +123,6 @@ function makeStepCtx(rec, step, stepSignal) {
     taskId: rec.task.id,
     signal: stepSignal,
     log: (level, text) => pushLog(rec, level, text),
-    setChannel: (c) => { step.channel = c; },
     exec: boundExec,
   };
 }
@@ -252,7 +249,6 @@ async function runTask(rec) {
     //   而快照会经 SSE / 任务历史直达 HTTP 响应。
     path: typeof p.path === 'string' ? p.path : undefined,
     status: 'pending',
-    channel: null,
     startedAt: null, endedAt: null, exitCode: null, error: null,
   }));
   task.progress.total = task.steps.length;
@@ -318,7 +314,6 @@ async function runTask(rec) {
     }
 
     step.endedAt = Date.now();
-    if (step.channel) pushLog(rec, 'info', `  通道：${step.channel === 'proxy' ? '代理' : '直连'}`);
     if (step.status === 'ok') pushLog(rec, 'ok', `✓ ${step.title} 完成`);
     else if (step.status === 'skip') pushLog(rec, 'warn', `⏭ ${step.title} 已跳过`);
     task.progress.done = doneSteps(task.steps);
