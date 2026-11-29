@@ -1,12 +1,4 @@
-/**
- * MacKit · Git 全局配置 / 钥匙串凭据（唯一实现）
- *
- * 「执行 git 并吞异常」「GIT_KEYS 白名单」「钥匙串凭据读写」原先在 backup / sysinit /
- * env 各有拷贝，全部收敛到本文件，其余模块直接引用，不再各自复制。
- *
- * 纪律：子进程一律经 lib/exec.js（全项目唯一子进程出口），本文件不直接 spawn；
- *       Token 只经 stdin 传递给 `git credential-osxkeychain store`，绝不进日志 / 文件。
- */
+// MacKit · Git 全局配置 / 钥匙串凭据（唯一实现）
 
 import * as exec from './exec.js';
 
@@ -19,21 +11,12 @@ const TIMEOUT_MS = 30_000;
 /** 钥匙串读写的统一超时（可能弹系统授权，留宽一点） */
 const KEYCHAIN_TIMEOUT_MS = 10_000;
 
-/**
- * 执行一条 git 命令（失败不抛错，回落 `{ code:-1, … }`）。
- * @param {string[]} args
- * @param {import('./exec.js').RunOpts} [opts]
- * @returns {Promise<{code:number, stdout:string, stderr:string}>}
- */
+// 执行一条 git 命令（失败不抛错，回落 `{ code:-1, … }`）。
 export function run(args, opts = {}) {
   return exec.runSafe('git', args, { timeoutMs: TIMEOUT_MS, ...opts });
 }
 
-/**
- * 读取一条 git 全局配置。
- * @param {string} key
- * @returns {Promise<string|null>} 未设置时返回 null
- */
+// 读取一条 git 全局配置。
 export async function config(key) {
   const res = await run(['config', '--global', '--get', key], { timeoutMs: KEYCHAIN_TIMEOUT_MS });
   if (res.code !== 0) return null;
@@ -44,11 +27,7 @@ export async function config(key) {
 /** 钥匙串凭据查询用的固定 stdin（protocol / host 两行 + 空行结束）。 */
 const CREDENTIAL_QUERY = 'protocol=https\nhost=github.com\n\n';
 
-/**
- * 解析 `git credential-osxkeychain get` 的输出（纯函数）。
- * @param {string} stdout
- * @returns {{username:string, token:string}|null}
- */
+// 解析 `git credential-osxkeychain get` 的输出（纯函数）。
 function parseCredentialOutput(stdout) {
   const get = (k) => {
     const m = new RegExp(`^${k}=(.*)$`, 'm').exec(String(stdout || ''));
@@ -59,10 +38,7 @@ function parseCredentialOutput(stdout) {
   return username && password ? { username, token: password } : null;
 }
 
-/**
- * 读取钥匙串里的 GitHub 凭据（不存在 / 读取失败 → null；绝不抛错）。
- * @returns {Promise<{username:string, token:string}|null>}
- */
+// 读取钥匙串里的 GitHub 凭据（不存在 / 读取失败 → null；绝不抛错）。
 export async function readCredential() {
   const res = await run(['credential-osxkeychain', 'get'], {
     stdin: CREDENTIAL_QUERY, timeoutMs: KEYCHAIN_TIMEOUT_MS,
@@ -70,21 +46,12 @@ export async function readCredential() {
   return parseCredentialOutput(res.stdout);
 }
 
-/**
- * 钥匙串里是否已有可用的 GitHub 凭据。
- * @returns {Promise<boolean>}
- */
+// 钥匙串里是否已有可用的 GitHub 凭据。
 export async function credentialExists() {
   return (await readCredential()) !== null;
 }
 
-/**
- * 写入 GitHub 凭据到 macOS 钥匙串（等价 `git credential-osxkeychain store`）。
- * ★ Token 只经 stdin 传入，绝不进日志 / 文件；调用方负责不要把它写进 ctx.log。
- * @param {string} username
- * @param {string} token
- * @returns {Promise<{code:number, stdout:string, stderr:string}>}
- */
+// 写入 GitHub 凭据到 macOS 钥匙串（等价 `git credential-osxkeychain store`）。
 export function storeCredential(username, token) {
   const stdin = `protocol=https\nhost=github.com\nusername=${String(username)}\npassword=${String(token)}\n\n`;
   return run(['credential-osxkeychain', 'store'], { stdin, timeoutMs: TIMEOUT_MS });

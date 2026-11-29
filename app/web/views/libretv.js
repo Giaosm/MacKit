@@ -1,18 +1,4 @@
-/**
- * MacKit · LibreTV（视图）
- *
- * 界面职责**只有托管**：官方 Next.js standalone 包的安装 / 启停 / 更新 / 卸载、看状态、看日志。
- * 站内的点播源、直播源、观看记录全在 LibreTV 自己的进程与浏览器本地存储里
- * （见 lib/libretv.js 头部：本应用不内置、不分发任何源）。
- *
- * 设计要点：
- *   - 状态单一来源 GET /api/libretv/status，前端不推断；5s 轮询（后端有 2s 缓存）。
- *   - 起停 / 安装 / 更新走任务流（ctx.runTask）—— 下载 9MB、等端口就绪这类步骤有进度日志，
- *     也不会让界面看起来卡死。
- *   - 卡片结构建一次，轮询只改文本与按钮禁用态（整块重建会让日志区滚动位置乱跳）。
- *   - 端口有响应但 pid 不是我们的 → 如实标注「不是 MacKit 启动的」并禁用停止，绝不盲杀。
- *   - 访问密码以明文展示：它就是给用户抄到浏览器里用的，隐藏反而没法用。
- */
+// MacKit · LibreTV（视图）
 
 /** 状态轮询间隔（本地进程，5s 足够） */
 const POLL_MS = 5_000;
@@ -20,10 +6,7 @@ const POLL_MS = 5_000;
 /** 模块级定时器：切换视图时由 unmount 清掉 */
 let pollTimer = null;
 
-/**
- * 上游版本结论（跨 mount 复用）：进页面要看得到「有没有新版」，但每次切页都联网没必要，
- * 5 分钟内直接复用它；点「检查更新」时强制重查。
- */
+// 上游版本结论（跨 mount 复用）：进页面要看得到「有没有新版」，但每次切页都联网没必要，
 let latestCache = { at: 0, value: null };
 const LATEST_TTL_MS = 5 * 60_000;
 
@@ -46,10 +29,7 @@ export default {
   mount(root, ctx) {
     const { el, ui, api } = ctx;
 
-    /**
-     * 本地状态：最近一次 status / 日志文本 / 上游版本 / 是否正在提交任务。
-     * dirty = 用户正在编辑设置区（5s 轮询不得把输入框里的字清掉）。
-     */
+    // 本地状态：最近一次 status / 日志文本 / 上游版本 / 是否正在提交任务。
     const st = { data: null, logText: '', latest: null, busy: false, checking: false, dirty: { port: false, lan: false } };
 
     const head = el('div', { class: 'view-head' });
@@ -66,14 +46,10 @@ export default {
       ]),
     );
 
-    // ======================= ① 服务状态卡 =======================
+    // ① 服务状态卡
     const lamp = el('span', { class: 'light light--warn', title: '读取中' });
     const val = {};
-    /**
-     * 紧凑数据块：小标签在上、值在下。
-     * 不用 `.kv`（一行一条、标签在左值在右）—— 卡片有 1100px 宽，那样每行中间全是空白，
-     * 六条数据就撑出半屏。这里改成 3 列网格，一屏能看完。
-     */
+    // 紧凑数据块：小标签在上、值在下。
     const mkStat = (key, label) => {
       const v = el('div', { class: 'stat__v' });
       val[key] = v;
@@ -101,10 +77,7 @@ export default {
     ]);
     const divider = () => el('div', { style: 'height:1px; background:var(--border); margin:var(--space-3) 0' });
 
-    /**
-     * 访问密码：查看态（明文 + 复制 + 更改）/ 编辑态（输入框 + 复制 + 确定）。
-     * 编辑态下 5s 轮询只改被隐藏的 pwText，绝不碰 pwEdit.value —— 否则正敲的字会被冲掉。
-     */
+    // 访问密码：查看态（明文 + 复制 + 更改）/ 编辑态（输入框 + 复制 + 确定）。
     let pwEditing = false;
     const pwText = el('code', { class: 'mono', text: '—' });
     const pwEdit = el('input', {
@@ -170,10 +143,7 @@ export default {
       if (st.data) paint(st.data);
     }
 
-    /**
-     * 确定：校验 6 位 → 写入配置 → 运行中且是本应用拉起的实例就顺手重启。
-     * 只写 state.json 不重启等于没改（进程还拿旧密码，复制新密码去登录必然失败），所以一并重启。
-     */
+    // 确定：校验 6 位 → 写入配置 → 运行中且是本应用拉起的实例就顺手重启。
     async function commitPassword() {
       if (st.busy || !pwEditing) return;
       const next = pwEdit.value.trim();
@@ -257,7 +227,7 @@ export default {
       el('div', { class: 'muted', style: 'margin-top:var(--space-3); font-size:12px', text: '独立于 MacKit 运行：关闭 / 重启界面的不会中断正在播放的视频。卸载只删程序目录，浏览器里的观看记录不受影响。' }),
     ]);
 
-    // ======================= ② 端口与网络卡 =======================
+    // ② 端口与网络卡
     const portInput = el('input', {
       type: 'number', min: '1024', max: '65535', step: '1', style: 'width:120px',
       on: {
@@ -284,7 +254,7 @@ export default {
       lanHint,
     ]);
 
-    // ======================= ③ 日志卡 =======================
+    // ③ 日志卡
     const logBox = el('div', {
       class: 'diff',
       style: 'max-height:340px; overflow:auto; white-space:pre-wrap; line-height:1.55',
@@ -301,7 +271,7 @@ export default {
       el('div', { class: 'muted', text: 'server.js 的 stdout / stderr（Next.js 启动信息、请求错误等），保留在 ~/.mackit/libretv/libretv.log。' }),
     ]);
 
-    // ======================= 渲染 =======================
+    // 渲染
     function paintLanHint() {
       lanHint.hidden = !lanCheck.checked;
     }
@@ -372,8 +342,6 @@ export default {
       nodeText.textContent = s.node.exists ? s.node.bin : `${s.node.bin}（缺失）`;
 
       // 按钮
-      // 装好了就不该再点「安装」：那一步是下载 + 解压最新官方包，装完再点只会白等一次；
-      // 要重装请先卸载（按钮 tooltip 里说清楚）。
       btnInstall.disabled = st.busy || s.installed;
       btnInstall.title = s.installed ? `已安装 v${s.version}；如需重装请先「卸载」` : '下载官方 standalone 包并解压';
       btnInstall.classList.toggle('btn--primary', !s.installed && !st.busy);
@@ -409,11 +377,7 @@ export default {
       paintLatest();
     }
 
-    // ======================= 数据 =======================
-    /**
-     * @param {boolean} [showToast] 手动刷新时给可见反馈
-     * @param {boolean} [force] 绕过后端 2s 缓存（启停 / 手动刷新必须带）
-     */
+    // 数据
     async function refresh(showToast, force) {
       try {
         const s = await api('GET', `/api/libretv/status${force ? '?force=1' : ''}`);
@@ -446,11 +410,7 @@ export default {
       }
     }
 
-    /**
-     * 查上游最新版本（真的联网）。调用即重查 —— 缓存只用于「切回本页时不必再等一次」，
-     * 由 mount 自己判断，不在这里做。
-     * @param {boolean} [showToast] 手动点「检查更新」/ 任务结束后给反馈
-     */
+    // 查上游最新版本（真的联网）。调用即重查 —— 缓存只用于「切回本页时不必再等一次」，
     async function checkLatest(showToast) {
       if (st.checking) return;
       st.checking = true;
@@ -479,7 +439,7 @@ export default {
       window.open(url, '_blank', 'noopener');
     }
 
-    // ======================= 设置 =======================
+    // 设置
     async function saveConfig() {
       if (st.busy) return;
       const params = {};
@@ -506,7 +466,7 @@ export default {
       await submit('configure', params);
     }
 
-    // ======================= 动作 =======================
+    // 动作
     const ACTION_TEXT = {
       install: { title: '安装 LibreTV？', body: '会从 GitHub 下载官方 standalone 包（约 9MB）并解压到 ~/.mackit/libretv/。下载是否走代理由系统层（如 Shadowrocket 的 TUN）决定。', confirmLabel: '安装' },
       start: null,
@@ -551,7 +511,7 @@ export default {
       }
     }
 
-    // ======================= 装配 =======================
+    // 装配
     body.append(statusCard, configCard, logCard);
 
     // 任务结束后刷新（安装 / 更新会改版本，启停会改运行态，configure 会改配置回显）

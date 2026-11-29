@@ -1,26 +1,10 @@
-/**
- * MacKit · 执行层（唯一子进程出口）
- *
- *   - 一律 spawn(bin, argsArray, { shell:false })：绝不启用 shell 选项、绝不拼接命令行字符串
- *   - 命令白名单：brew / git / xattr / security / osascript / curl / node / npm / pnpm / ps / lsof / tar
- *     （+ 绝对路径的 Squirrel）
- *   - 环境变量注入：只注入 Homebrew 镜像源；PATH 完全固定（不继承宿主），
- *     并**统一摘掉**宿主的 http(s)_proxy / all_proxy（出网交给系统层 TUN，见 stripProxyEnv）
- *   - 流式 stdout/stderr 逐行回调、超时、AbortSignal 取消（SIGTERM→3s→SIGKILL）
- *   - osascript 管理员授权封装（退出码 -128 = 用户取消）
- *
- * 本文件是全项目唯一 import('node:child_process') 的位置。
- */
+// MacKit · 执行层（唯一子进程出口）
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as paths from './paths.js';
 import * as store from './store.js';
-
-// ---------------------------------------------------------------------------
-// 错误对象
-// ---------------------------------------------------------------------------
 
 export const ERR = Object.freeze({
   ENV_MISSING: 'ENV_MISSING',
@@ -35,24 +19,12 @@ export const ERR = Object.freeze({
   IO_ERROR: 'IO_ERROR',
   NET_UNREACHABLE: 'NET_UNREACHABLE',
   FORBIDDEN: 'FORBIDDEN',
-  /**
-   * 步骤**主动跳过**（不是失败）：runner 见到它会把该步记为 `skip`，任务整体不受影响。
-   * 典型用法：「一键更新」里重下索引只是附加收益，失败不该让整个任务变红；名称不合法的
-   * 待升级项也走这里。★ 2026-09-25 之前这个码只是 brew.js 里到处硬写的字面量
-   * 'SKIP'，runner 也按字面量判 —— 三处靠字符串隐式耦合，这里收编为正式错误码。
-   */
+  // 步骤**主动跳过**（不是失败）：runner 见到它会把该步记为 `skip`，任务整体不受影响。
   SKIP: 'SKIP',
 });
 
-/**
- * 统一错误载体：{ code, message, detail? }。
- */
+// 统一错误载体：{ code, message, detail? }。
 export class AppError extends Error {
-  /**
-   * @param {string} code 见 ERR
-   * @param {string} message 面向用户的中文短语
-   * @param {string} [detail] 技术细节（原命令 stderr 摘要）
-   */
   constructor(code, message, detail) {
     super(message);
     this.name = 'AppError';
@@ -68,11 +40,7 @@ export class AppError extends Error {
   }
 }
 
-/**
- * 把任意抛出的异常规范化为 ErrObj。
- * @param {unknown} err
- * @returns {{code:string,message:string,detail?:string}}
- */
+// 把任意抛出的异常规范化为 ErrObj。
 export function toErrObj(err) {
   if (err && typeof err === 'object') {
     const e = /** @type {any} */ (err);
@@ -87,10 +55,6 @@ export function toErrObj(err) {
   return { code: ERR.CMD_FAILED, message: '发生未知错误' };
 }
 
-// ---------------------------------------------------------------------------
-// 常量
-// ---------------------------------------------------------------------------
-
 /** 默认单步超时：600s */
 export const DEFAULT_TIMEOUT_MS = 600_000;
 /** 取消时 SIGTERM → SIGKILL 的等待窗口：3s */
@@ -98,13 +62,8 @@ const KILL_GRACE_MS = 3_000;
 /** 累积输出上限，避免异常命令撑爆内存 */
 const MAX_CAPTURE = 4_000_000;
 
-/**
- * 命令白名单：逻辑名 → 固定路径。
- * ★ 白名单即本表的键集（不另设平行数组，避免两处手工同步漏改）。
- *   node / npm / pnpm 供脚本与自检使用。
- */
+// 命令白名单：逻辑名 → 固定路径。
 const BIN_MAP = Object.freeze({
-  brew: paths.BREW_BIN,
   git: paths.GIT_BIN,
   xattr: paths.XATTR_BIN,
   security: paths.SECURITY_BIN,
@@ -112,7 +71,6 @@ const BIN_MAP = Object.freeze({
   curl: paths.CURL_BIN,
   spctl: paths.SPCTL_BIN,
   sips: paths.SIPS_BIN,
-  plutil: paths.PLUTIL_BIN,
   node: paths.NODE_BIN,
   npm: paths.NPM_BIN,
   pnpm: paths.PNPM_BIN,
@@ -125,15 +83,7 @@ const BIN_MAP = Object.freeze({
   tar: paths.TAR_BIN,
 });
 
-/**
- * 允许直接以绝对路径调用的可执行。
- *   - Squirrel（--reload）
- *   - plum 的 rime-install 脚本（rime 模块联网安装词库/方案/语法模型所需）：
- *     原本以 `bash rime-install ...` 调用；本应用不使用 bash（不在白名单），
- *     改为直接执行该脚本（自身带 `#!/usr/bin/env bash` shebang，已实测可执行）。
- *   - /bin/bash：仅用于执行 Homebrew 官方安装脚本 install.sh（必须由 bash 解释，
- *     脚本自身会在 macOS 上校验管理员权限并按官方流程安装）；调用方为 brew.install_homebrew。
- */
+// 允许直接以绝对路径调用的可执行。
 const ABSOLUTE_ALLOWED = Object.freeze([
   paths.SQUIRREL_BIN,
   // Squirrel 自带的用户词典管理工具：备份中心借它把 `*.userdb` 导成文本、恢复时导入。
@@ -145,36 +95,9 @@ const ABSOLUTE_ALLOWED = Object.freeze([
   paths.OPEN_BIN,
 ]);
 
-// ---------------------------------------------------------------------------
-// 存活子进程登记（进程退出前的强制回收）
-// ---------------------------------------------------------------------------
-/**
- * 当前存活的子进程集合（spawn 成功即登记，关闭即注销）。
- *
- * 为什么要登记：正常取消走 AbortSignal → SIGTERM →（3s）→ SIGKILL，靠 exec 内部的
- * 兜底定时器完成。但**进程准备退出时**（server.js 的 gracefulShutdown）不能只依赖它：
- * `process.exit` 会直接丢掉尚未触发的定时器，把忽略 SIGTERM 的子进程留成孤儿。
- * 登记句柄后，退出路径可以显式补一刀，见 {@link killAllNow}。
- *
- * ★ 「取消只影响自己那一路」由 AbortSignal 天然保证，不需要按通道分桶：runner 会给每个
- *   子进程绑定**本步**的 signal，且 spawn 时 detached:true 让每个子进程自成进程组，
- *   killTree 只对负 pid（= 自己那一组）发信号。所以取消音乐下载不会波及并行的搜索子进程。
- *   （设计 §5.1 曾预留「按 lane 分桶强杀」（killLaneNow），但该函数全项目零调用，
- *   2026-09-25 随本次清理删除 —— 分桶语义已由上面的 signal + 进程组覆盖。）
- *
- * @type {Set<import('node:child_process').ChildProcess>}
- */
 const LIVE_CHILDREN = new Set();
 
-/**
- * 立即对全部存活子进程**整组**发信号（默认 SIGKILL），用于进程退出前的强制回收。
- *
- * 与常规取消的区别：这里不等宽限期、不做优雅终止，属于「最后手段」。
- * 常规取消请走 `opts.signal`（SIGTERM → 3s → SIGKILL）。
- *
- * @param {NodeJS.Signals} [signal='SIGKILL']
- * @returns {number} 实际尝试发信号的子进程数（0 表示当前无存活子进程）
- */
+// 立即对全部存活子进程**整组**发信号（默认 SIGKILL），用于进程退出前的强制回收。
 export function killAllNow(signal = 'SIGKILL') {
   let n = 0;
   for (const child of Array.from(LIVE_CHILDREN)) {
@@ -192,33 +115,12 @@ export function killAllNow(signal = 'SIGKILL') {
   return n;
 }
 
-/**
- * 是否存在存活子进程。
- *
- * `LIVE_CHILDREN` 是 exec 层的登记表：经本文件启动的**每一个**子进程都在里面，因此它比
- * runner 的任务状态更全 —— 只读查询由路由直接调用、**不经过 runner 的队列**，它们起出来的
- * 子进程 `runner.isBusy()` / `activeTaskIds()` 看不见。典型例子：`brew` 的
- * `queries.packageSearch` 会经 `ensureIndex()` → `downloadIndex()` 落一次 `exec.run` 下载索引
- * （内层预算最长 600s），整个过程中 runner 都认为「没有任务在跑」。
- *
- * 所以「能不能重启、能不能退出」必须两边一起看：只看 runner，会在这类查询跑到一半时重启，
- * 把 curl 一起带走；优雅退出时还会漏掉回收，留下孤儿。
- *
- * @returns {boolean}
- */
+// 是否存在存活子进程。
 export function hasLiveChildren() {
   return LIVE_CHILDREN.size > 0;
 }
 
-/**
- * pid 是否还活着（signal 0 只探测存在性，不真的发信号）。
- *
- * 供「脱离父子关系」的常驻服务用（见 {@link spawnDetached}）：这类进程不在
- * LIVE_CHILDREN 里，只能靠 pid 判断存活。
- *
- * @param {number} pid
- * @returns {boolean}
- */
+// pid 是否还活着（signal 0 只探测存在性，不真的发信号）。
 export function isPidAlive(pid) {
   const n = Number(pid);
   if (!Number.isInteger(n) || n <= 1) return false;
@@ -229,16 +131,7 @@ export function isPidAlive(pid) {
   }
 }
 
-/**
- * 给**进程组**（spawn 时 detached:true → 该 pid 即组长）发信号，组长不存在时退回单进程。
- *
- * 与 `run()` 内部的 killTree 同款语义，区别只是这里的目标不是本进程的子进程句柄 ——
- * 常驻服务用 spawnDetached 起、父进程可能已经重启过，手里只剩 pid。
- *
- * @param {number} pid
- * @param {NodeJS.Signals} [signal='SIGTERM']
- * @returns {boolean} 是否成功发出（进程已退出一律 false）
- */
+// 给**进程组**（spawn 时 detached:true → 该 pid 即组长）发信号，组长不存在时退回单进程。
 export function killPid(pid, signal = 'SIGTERM') {
   const n = Number(pid);
   if (!Number.isInteger(n) || n <= 1) return false;
@@ -246,24 +139,7 @@ export function killPid(pid, signal = 'SIGTERM') {
   try { process.kill(n, signal); return true; } catch { return false; }
 }
 
-// ---------------------------------------------------------------------------
-// 解析与校验
-// ---------------------------------------------------------------------------
-
-/**
- * 判断并解析可执行文件路径；不在白名单则抛 CMD_NOT_ALLOWED。
- *
- * 绝对路径放行 = **仅** ABSOLUTE_ALLOWED 精确匹配（Squirrel / rime-install / bash / open）。
- *
- * ★ 2026-10-09 随「音乐下载」模块整体移除，收紧了原先两个只为它服务的放宽层：
- *   ① `~/.mackit/py/**` 前缀放行（覆盖 venv 内的 `bin/python`、`bin/pip`）；
- *   ② 解释器文件名放行（`python3` / `python3.12` 只要落在受信任目录内即可）。
- *   现在全项目的可执行只可能是 BIN_MAP 的键或 ABSOLUTE_ALLOWED 里的绝对路径，
- *   没有任何一条来自 HTTP 入参 / 配置 / 任务 params —— 攻击面比之前更小。
- *
- * @param {string} name 逻辑名（brew/git/...）或允许的绝对路径
- * @returns {string} 实际可执行文件路径
- */
+// 判断并解析可执行文件路径；不在白名单则抛 CMD_NOT_ALLOWED。
 function resolveBin(name) {
   if (typeof name !== 'string' || name.length === 0) {
     throw new AppError(ERR.CMD_NOT_ALLOWED, '命令为空');
@@ -280,54 +156,23 @@ function resolveBin(name) {
   return fixed;
 }
 
-// ---------------------------------------------------------------------------
-// 环境变量注入
-// ---------------------------------------------------------------------------
-
-/**
- * 摘掉全部代理环境变量（大小写不敏感）。
- *
- * ★ 不再「按通道注入」，只做清理。为什么清理还是必须的：buildEnv 会整体继承 process.env，
- *   而 libcurl / git 既认小写也认**大写**的 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY。本机流量
- *   已由 Shadowrocket（TUN / 增强模式）在内核层分流，宿主环境里残留的 http_proxy 漏进子进程
- *   就变成「再叠一层本地代理」——端口一旦对不上（例如写 7897 而实际是 1082），命令直接失败。
- *
- *   所以 MacKit 的子进程一律以「无代理变量」启动：出不出网、走哪条路由，全交给 TUN。
- *   注意：`opts.env` 的显式覆盖发生在本函数之后（buildEnv 里先 strip → 再合并 opts.env），
- *   调用方**有意**注入代理变量时仍不受影响。
- * @param {Record<string,string|undefined>} env
- */
+// 摘掉全部代理环境变量（大小写不敏感）。
 export function stripProxyEnv(env) {
   for (const k of Object.keys(env)) {
     if (/^(https?_proxy|all_proxy|no_proxy)$/i.test(k)) delete env[k];
   }
 }
 
-/**
- * 构造子进程环境变量。
- * @param {{env?:Record<string,string>, envReplace?:boolean}} opts
- * @returns {Record<string,string>}
- */
+// 构造子进程环境变量。
 function buildEnv(opts) {
   /** @type {Record<string,string>} */
   const env = {};
-  /**
-   * envReplace=true：调用方给出**完整**环境 —— 不继承宿主、不注入镜像/代理。
-   * 目前唯一使用者是音乐模块的播放抓取（stream.js 的 curl 分支）：它的最小环境是刻意的
-   * （见该文件 buildCurlEnv 的注释），退回默认逻辑会把宿主的一堆变量带进去。
-   */
+  // envReplace=true：调用方给出**完整**环境 —— 不继承宿主、不注入镜像/代理。
   const replace = opts.envReplace === true;
   if (!replace) {
     for (const [k, v] of Object.entries(process.env)) {
       if (typeof v === 'string') env[k] = v;
     }
-    // PATH 完全固定，不继承宿主环境（2026-09-16 教训）：宿主 PATH 可能包含工具 shim
-    // 目录（如代理工具向 bash 注入的 brokered-bin，且注入脚本会把该目录再次前置到
-    // 每个非交互 bash 的 PATH 最顶），劫持 plum 配方管道里的 sed，导致 patch_files
-    // 类配方（切换方案/语法模型补丁）把 YAML 正文当 bash 命令执行而全部失败。
-    // MacKit 子进程只需要 PATH_PREFIX 内的工具（brew/git/curl/sed 等），全部显式固定。
-    // paths.EXEC_PATH = PATH_PREFIX + 各工具（node/npm/pnpm…）实际所在目录，
-    // 这样 nvm / 自定义前缀装的 Node 也能被 `#!/usr/bin/env node` 这类 shebang 找到。
     env.PATH = paths.EXEC_PATH.join(':');
     // 剥离会向子 shell 注入行为的变量：BASH_ENV 会被每个非交互 bash source；
     // BASH_FUNC_* 是 bash 导出函数（同名命令会被函数拦截）。
@@ -340,7 +185,6 @@ function buildEnv(opts) {
 
   if (!replace) {
     // 只清掉宿主代理变量：出网交给系统层（Shadowrocket TUN），本层不注入任何代理。
-    // 2026-11-30 起也不再注入 Homebrew 镜像源变量 —— brew 模块已删除，没有任何调用方跑 brew。
     stripProxyEnv(env);
   }
   // 显式追加的环境变量优先级最高
@@ -353,30 +197,7 @@ function buildEnv(opts) {
   return env;
 }
 
-// ---------------------------------------------------------------------------
-// 子进程执行
-// ---------------------------------------------------------------------------
-/**
- * exec 层统一的调用选项（run / spawnStream / openInFinder 共用）。
- *
- * @typedef {object} RunOpts
- * @property {string} [cwd] 子进程工作目录（缺省 = 用户家目录；仓库类命令必须显式传）
- * @property {Record<string,string|undefined>} [env] 追加 / 覆盖的环境变量，优先级高于本层默认注入
- * @property {boolean} [envReplace] 完全替换环境（不继承宿主、不注入镜像与代理），供刻意构造最小环境的调用方
- * @property {number} [timeoutMs] 超时（缺省 DEFAULT_TIMEOUT_MS）；超时走 SIGTERM → 3s → SIGKILL
- * @property {AbortSignal} [signal] 取消信号（同上，对整组发信号）
- * @property {string} [stdin] 一次性写入子进程 stdin 后关闭（凭据只走这里，不进日志）
- * @property {(line:string, which:'stdout'|'stderr')=>void} [onLine] 逐行回调（超长无换行输出会被截断）
- */
-
-/**
- * 创建一个受控子进程并等待结束。
- *
- * @param {string} bin 逻辑名或允许的绝对路径
- * @param {string[]} args 参数数组（绝不拼接 shell 字符串）
- * @param {import('./exec.js').RunOpts} [opts]
- * @returns {Promise<import('./exec.js').RunResult>}
- */
+// 创建一个受控子进程并等待结束。
 export function run(bin, args, opts = {}) {
   const binPath = resolveBin(bin);
   const argsArr = Array.isArray(args) ? args.slice() : [];
@@ -400,8 +221,6 @@ export function run(bin, args, opts = {}) {
         shell: false,            // ★ 红线：绝不使用 shell
         windowsHide: true,
         // 自成进程组：超时/取消时可整组回收。
-        // 脚本类命令（bash install.sh、rime-install）会再 fork 孙进程，
-        // 只 kill 直接子进程会把孙进程留成孤儿（常驻服务里会持续累积）。
         detached: true,
         stdio: [opts.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
@@ -413,12 +232,7 @@ export function run(bin, args, opts = {}) {
 
     /** @type {{stdout:string, stderr:string}} */
     const cap = { stdout: '', stderr: '' };
-    /**
-     * 单行累计上限：`makeLineReader.buf` 只在遇到 `\n` 时才吐出，命令若输出大量
-     * **不含换行**的内容（例如 \r 结尾的进度条、二进制转储），buf 会一直涨。
-     * 实测灌 24MB 无换行输出 → onLine 收到 25MB 的「一行」、进程堆涨约 394MB
-     * （字符串反复 += / slice 的放大）。超过上限就截断成一行发出去并清空。
-     */
+    // 单行累计上限：`makeLineReader.buf` 只在遇到 `\n` 时才吐出，命令若输出大量
     const LINE_MAX = 64 * 1024;
     let settled = false;
     let killedByUs = false;
@@ -473,11 +287,6 @@ export function run(bin, args, opts = {}) {
 
     // stdin
     if (opts.stdin !== undefined && child.stdin) {
-      // ★ 必须挂 error 监听：`write()` 的失败（EPIPE —— 子进程先退出、管道读端已关）
-      //   是**异步**經由 'error' 事件抛出的，外层 try/catch 只兜得住同步异常；
-      //   没有监听器时它会变成 uncaughtException，在常驻服务里等于整个进程退出。
-      //   当前调用方都只写几十~几百字节（落在管道缓冲内，实测 300 次不触发），
-      //   但这是明确的健壮性缺口，一行兜住。
       child.stdin.on('error', () => { /* 子进程没读 stdin 就退出：忽略 */ });
       try {
         child.stdin.write(opts.stdin);
@@ -485,10 +294,7 @@ export function run(bin, args, opts = {}) {
       } catch { /* ignore */ }
     }
 
-    /**
-     * 整组回收：优先对子进程所属进程组发信号（负 pid），
-     * 这样 bash 脚本 fork 出来的孙进程也会一起结束；无进程组时退回单进程 kill。
-     */
+    // 整组回收：优先对子进程所属进程组发信号（负 pid），
     const killTree = (sig) => {
       const pid = child.pid;
       if (pid) {
@@ -518,10 +324,6 @@ export function run(bin, args, opts = {}) {
 
     const cleanup = () => {
       clearTimeout(timeoutTimer);
-      // ★ 刻意不取消 killTimer：它负责 SIGTERM 3s 后对整组补 SIGKILL。直接子进程先退出时
-      //   'close' 就到了，若在此取消升级，只把 stdout 关掉的孙进程（如 `cmd >/dev/null &`）
-      //   会被留成孤儿 —— 与本文件「整组回收」的承诺相悖（2026-09-21 修）。
-      //   它是 unref 的；对已退出的 pid 发信号只会被 catch 忽略。
       if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
       LIVE_CHILDREN.delete(child); // 结束即注销，killAllNow 不会误伤已退出的进程
     };
@@ -554,103 +356,6 @@ export function run(bin, args, opts = {}) {
     child.on('close', (code, signal) => finish(code, signal));
   });
 }
-
-/**
- * 启动一个**流式**受控子进程，立即把 child 交回调用方（不缓冲 stdout）。
- *
- * ★ 为什么需要它（2026-09-21 修）：音乐模块的在线播放要在 curl 的 stdout 上做「先解析
- *   最终响应头块、再把剩余字节边到边推给播放器」，`run()` 的「缓冲完再返回」模型做不到。
- *   此前 stream.js 自己 `import { spawn } from 'node:child_process'` 直接 spawn —— 那
- *   **绕过了本文件的三条红线**：bin 白名单校验、LIVE_CHILDREN 登记（退出时整组回收）、
- *   以及统一的 detached + 环境变量策略。播放用的 curl 因此从不被回收，进程退出后成孤儿。
- *   现在 child_process 只在本文件出现，stream.js 走这个出口。
- *
- * 与 `run()` 的差异（有意）：
- *   · 不捕获取输出、不设 onLine、不解析退出码 —— 调用方自己管流；
- *   · 同步返回 `{ child, kill, release }`，调用方须在流结束时调用 `release()`
- *     （或依赖 child 的 close/error —— 两条路径都会自动 release，重复调用无副作用）；
- *   · 超时 / signal 取消 → 对**整个进程组** SIGTERM → KILL_GRACE_MS → SIGKILL（与 run 同款）。
- *
- * @param {string} bin 逻辑名或允许的绝对路径
- * @param {string[]} args 参数数组（绝不拼接 shell 字符串）
- * @param {import('./exec.js').RunOpts & {envReplace?:boolean}} [opts]
- * @returns {{child:import('node:child_process').ChildProcess, kill:() => void, release:() => void}}
- */
-export function spawnStream(bin, args, opts = {}) {
-  const binPath = resolveBin(bin);
-  const argsArr = Array.isArray(args) ? args.slice() : [];
-  const env = buildEnv(opts);
-  const timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0
-    ? opts.timeoutMs
-    : DEFAULT_TIMEOUT_MS;
-
-  if (opts.signal && opts.signal.aborted) throw new AppError(ERR.CANCELLED, '任务已取消');
-
-  let child;
-  try {
-    child = spawn(binPath, argsArr, {
-      cwd: opts.cwd || paths.HOME,
-      env,
-      shell: false,
-      windowsHide: true,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    LIVE_CHILDREN.add(child);
-  } catch (err) {
-    throw new AppError(ERR.CMD_FAILED, `无法启动命令 ${bin}`, String(err && err.message));
-  }
-
-  /** 整组回收（负 pid → 进程组），与 run() 的 killTree 同款。 */
-  const killTree = (sig) => {
-    const pid = child.pid;
-    if (pid) {
-      try { process.kill(-pid, sig); return; } catch { /* 退回单进程 */ }
-    }
-    try { child.kill(sig); } catch { /* ignore */ }
-  };
-
-  let released = false;
-  let killTimer = null;
-  const kill = () => {
-    if (released) return;
-    killTree('SIGTERM');
-    killTimer = setTimeout(() => killTree('SIGKILL'), KILL_GRACE_MS);
-    if (killTimer.unref) killTimer.unref();
-  };
-
-  const timeoutTimer = setTimeout(kill, timeoutMs);
-  if (timeoutTimer.unref) timeoutTimer.unref();
-  const onAbort = () => kill();
-  if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
-
-  const release = () => {
-    if (released) return;
-    released = true;
-    clearTimeout(timeoutTimer);
-    if (killTimer) clearTimeout(killTimer); // 与 run() 不同：这里没有「孙进程还活着」的顾虑，调用方已明确结束
-    if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
-    LIVE_CHILDREN.delete(child);
-  };
-  // 自带监听，顺带避免调用方没挂 'error' 时 child 的 'error' 变成 uncaughtException
-  child.on('error', () => release());
-  child.on('close', () => release());
-  return { child, kill, release };
-}
-
-/**
- * 启动一个**脱离父进程**的受控子进程（不登记 LIVE_CHILDREN，不随父进程退出被回收）。
- *
- * 唯一用途：MacKit 自更新后的「重启服务」——必须先拉起新服务、再退出旧进程。
- * 因此它**刻意不登记** LIVE_CHILDREN：否则旧进程 gracefulShutdown 里那记「整组强杀」
- * 会把刚起来的新服务一起带走（forceKill 对进程组发信号）。仍然照走 resolveBin 白名单与
- * 统一的 env 构造 —— child_process 依旧只在本文件出现（2026-09-21 新增）。
- *
- * @param {string} bin 逻辑名（如 'node'）
- * @param {string[]} args 参数数组
- * @param {{cwd?:string, env?:object, outFile?:string}} [opts] outFile 存在时把 stdout/stderr 追加到该文件
- * @returns {number} 新进程 pid（拿不到时为 0）
- */
 export function spawnDetached(bin, args, opts = {}) {
   const binPath = resolveBin(bin);
   const argsArr = Array.isArray(args) ? args.slice() : [];
@@ -679,20 +384,19 @@ export function spawnDetached(bin, args, opts = {}) {
   return child.pid || 0;
 }
 
-/**
- * 执行并吞掉异常，返回统一的「子进程退出码」结构。
- *
- * 供「只读探测 / 尽力而为」场景使用（env / sysinit / backup 的同类兜底已收敛到这里）。
- *
- * ★ 失败一律回落数字 `-1`，绝不把 AppError 的字符串语义码（如 CMD_NOT_ALLOWED）
- *   塞进 `code`：下游全部按「子进程退出码」用它（`res.code !== 0`），
- *   混入字符串会让类型失去意义。原始错误码另见 `errCode`。
- *
- * @param {string} bin
- * @param {string[]} args
- * @param {import('./exec.js').RunOpts} [opts]
- * @returns {Promise<{code:number, signal:null, stdout:string, stderr:string, errCode:string|null}>}
- */
+// 跑命令并把输出逐行转进任务日志；非零退出抛 CMD_FAILED（各模块原先各写一份）。
+export async function runLogged(ctx, desc, bin, args, opts = {}) {
+  const res = await ctx.exec.run(bin, args, {
+    onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
+    ...opts,
+  });
+  if (res.code !== 0) {
+    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
+  }
+  return res;
+}
+
+// 执行并吞掉异常，返回统一的「子进程退出码」结构。
 export async function runSafe(bin, args, opts = {}) {
   try {
     return await run(bin, args, opts);
@@ -707,48 +411,24 @@ export async function runSafe(bin, args, opts = {}) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// osascript 管理员授权
-// ---------------------------------------------------------------------------
-
-/**
- * POSIX 单引号转义：把任意字符串安全嵌入单引号 shell 片段。
- * `'` → `'\''`
- * @param {string} s
- * @returns {string} 形如 'xxx' 的安全单引号片段
- */
+// POSIX 单引号转义：把任意字符串安全嵌入单引号 shell 片段。
 export function posixQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-/**
- * 把字符串转义为 AppleScript 双引号字符串字面量的内容。
- * @param {string} s
- * @returns {string}
- */
+// 把字符串转义为 AppleScript 双引号字符串字面量的内容。
 function escapeAppleScript(s) {
   return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-/**
- * 以管理员权限执行一条 shell 命令（弹系统密码框；密码不经过应用）。
- *
- * @param {string} shellCmd 已构造好的 shell 命令字符串（调用方需用 posixQuote 处理路径）
- * @param {{timeoutMs?:number, signal?:AbortSignal}} [opts]
- * @returns {Promise<{code:number, stdout:string, stderr:string, cancelled:boolean}>}
- *          code === -128 表示用户取消授权（对应 AUTH_CANCELLED，不算失败）
- */
+// 以管理员权限执行一条 shell 命令（弹系统密码框；密码不经过应用）。
 export async function osascriptAdmin(shellCmd, opts = {}) {
   const script = `do shell script "${escapeAppleScript(shellCmd)}" with administrator privileges`;
   const timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
 
-  // ★ 必须传逻辑名 'osascript'（= BIN_MAP 里的固定路径）：传绝对路径会走 resolveBin 的
-  //   绝对分支，而 /usr/bin/osascript 不在 ABSOLUTE_ALLOWED 里 → 必然抛 CMD_NOT_ALLOWED，
-  //   管理员授权通道从首版起就是坏的（2026-09-21 修）。
   const res = await run('osascript', ['-e', script], {
     timeoutMs,
     signal: opts.signal,
-    // 授权命令不需要 brew 镜像注入
   });
   return {
     code: res.code,
@@ -758,27 +438,7 @@ export async function osascriptAdmin(shellCmd, opts = {}) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// 在 Finder 打开目录
-// ---------------------------------------------------------------------------
-
-/**
- * 在 Finder 中打开一个目录（音乐模块 P0-6「在 Finder 打开下载目录」）。
- *
- * 语义等价于 `open <dir>`：把（用户可控的）目录以**参数数组**原样交给 `/usr/bin/open`
- * —— 与 {@link osascriptAdmin} 同类，是本层对某个具体工具的语义封装，**集中保证**
- * 「绝不拼 shell 字符串」（exec 层一律 `shell:false`，无注入面）。
- *
- * 之所以做成 exec 层语义封装而非在模块内直接 `run(paths.OPEN_BIN, …)`：让 `bin` 常量
- * 统一收敛在唯一的子进程出口（exec.js），模块侧只表达「打开目录」的意图。
- *
- * ★ 参数用 `['--', target]`：加终止符后，任何以 `-` 开头的路径（用户若把目录命名为
- *   `-backup`）都会被 `open` 当普通路径而非选项（macOS 的 `open` 基于 getopt，支持 `--`）。
- *
- * @param {string} dir 目标目录（调用方需确保其存在）
- * @param {{timeoutMs?:number, signal?:AbortSignal}} [opts]
- * @returns {Promise<import('./exec.js').RunResult>}
- */
+// 在 Finder 中打开一个目录（音乐模块 P0-6「在 Finder 打开下载目录」）。
 export function openInFinder(dir, opts = {}) {
   const target = String(dir == null ? '' : dir);
   if (!target) return Promise.reject(new AppError(ERR.PARSE_FAILED, '目录为空'));

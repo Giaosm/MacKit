@@ -1,25 +1,4 @@
-/**
- * MacKit · 应用解隔离（后端模块）
- *
- * 语义移植自原 `shell/unseal.sh`（参考脚本已于 2026-09-16 从仓库移除，本文件为该功能的唯一事实源）。
- *
- * 关键约束：
- *   - 路径规范化：剥离首尾引号（拖拽常见）、去掉 `~`、去空白；空/不存在给出明确错误。
- *   - 执行：先普通权限 `xattr -dr com.apple.quarantine <path>`；
- *     仅当普通执行非 0 时才降级为图形授权 `osascriptAdmin`。
- *     （实测：无隔离属性时 `xattr -dr` 返回 0，故不会误弹授权框。）
- *   - 取消：授权框返回 -128 → 抛 AUTH_CANCELLED → runner 记为 skip（**不算失败**，不阻断其余项）。
- *   - 文件夹递归发现 `.app`（≤5 层，`findApps`），用于把「粘贴的文件夹」展开为可逐项解隔离的目标。
- *   - `-r` 本身即递归，步骤内不再自行递归遍历（避免重复递归）。
- *   - finalize：「全部失败才判 fail；部分成功视为 ok」（对齐批量不中断语义）。
- *
- * 只读查询（2026-09-21 增补）：
- *   - queries.precheck：逐项预检（存在性 / 是否目录 / 隔离状态 / 是否需要管理员 / 发现的 .app）。
- *   - queries.scan：扫描 `/Applications`，找「被隔离 **且** Gatekeeper 拒绝 **且** 用户未批准」
- *     的应用，并附 128px 图标；带 in-flight 去重，单项评估失败只计入 unevaluated、不打断整轮。
- *   - 隔离属性判定收敛到唯一实现 `probeQuarantine`：`.app` 只看 bundle 根（Gatekeeper 的依据），
- *     其它路径保留递归语义。
- */
+// MacKit · 应用解隔离（后端模块）
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,16 +18,7 @@ const ICON_CACHE_MAX = 80;
 const XATTR_TIMEOUT = 120_000;
 const ADMIN_TIMEOUT = 180_000;
 
-// ---------------------------------------------------------------------------
-// 路径规范化与发现
-// ---------------------------------------------------------------------------
-
-/**
- * 规范化一个输入路径：剥离首尾引号 / 去空白 / 展开 `~`。
- * 依次：去空白 → 剥离首尾引号 → 再去空白 → 展开 `~`。
- * @param {string|{path?:string}} raw
- * @returns {string}
- */
+// 规范化一个输入路径：剥离首尾引号 / 去空白 / 展开 `~`。
 function cleanPath(raw) {
   let s = raw;
   if (s && typeof s === 'object') s = s.path;
@@ -59,21 +29,7 @@ function cleanPath(raw) {
   return s;
 }
 
-/**
- * 递归发现目录内的 `.app`（≤ maxDepth 层）；命中 `.app` 后不再深入其内部。
- *
- * ★ 2026-09-21 把原先两份逐行同构的实现（`discoverApps` / `listApps`）合并到这里，
- *   两者只差两处语义，用参数表达：
- *   · `skipHidden`：扫描 /Applications 时跳过 `.` 开头的目录（系统隐藏目录里没有用户的
- *     应用，且更省一次遍历）；而「手工粘贴的文件夹展开」要保留隐藏目录，否则用户自己放在
- *     `~/.foo/Bar.app` 的应用会被漏掉。
- *   · 符号链接：`withFileTypes()` 下符号链接既不是目录也不是文件，`/Applications/Safari.app`
- *     正是符号链接 —— 旧实现会静默漏掉它。这里对**以 .app 结尾**的条目额外接受符号链接，
- *     但绝不深入链接内部（避免软链成环导致无限递归）。
- * @param {string} dir
- * @param {{maxDepth?:number, skipHidden?:boolean}} [opts]
- * @returns {string[]}
- */
+// 递归发现目录内的 `.app`（≤ maxDepth 层）；命中 `.app` 后不再深入其内部。
 function findApps(dir, opts = {}) {
   const maxDepth = Number.isInteger(opts.maxDepth) ? opts.maxDepth : MAX_DEPTH;
   const skipHidden = opts.skipHidden === true;
@@ -115,44 +71,12 @@ function expandTargets(inputs) {
   return targets;
 }
 
-// ---------------------------------------------------------------------------
-// 只读查询：预检
-// ---------------------------------------------------------------------------
-
-/**
- * 探测路径的隔离状态（唯一实现，替代了原先两份口径不同的读取）。
- *
- * @param {string} p
- * @param {{recursive?:boolean}} [opts] recursive=true 时递归任意文件命中即算「有隔离」
- * @returns {Promise<{present:boolean|null, flags:number|null}>}
- *   present：true=有隔离属性、false=没有、null=**无法判定**（命令异常）；
- *   flags  ：仅根级读取且能解析时给出十六进制位掩码，否则 null。
- *
- * ★ 口径说明（2026-09-21 统一）：
- *   · `.app` 包**只看 bundle 根**（`xattr -px`）—— 这正是 Gatekeeper 判定「能不能打开」的依据，
- *     而且一次调用就够；旧预检用 `xattr -r -l` 递归整个包（大应用要遍历几万个文件），
- *     还会和扫描的口径打架（预检说「有隔离」、扫描却不认）。
- *   · 非 .app 路径（用户粘贴的文件 / 文件夹）保留递归语义：用户想知道的是「里面有没有东西被隔离」，
- *     只查根会给出误导性的「无隔离」。
- *   · 根级读取时 `xattr -p` 对「无该属性」返回退出码 1（stderr 为 No such xattr），但
- *     **路径不存在 / 权限不足同样是 1**（分别是 `No such file` 与 `[Errno 13] Permission denied`，
- *     2026-09-25 实测）。所以只认「明确说没有该属性」为 present=false，其余非 0 一律
- *     present=null（无法判定）。此前一律判 false，等于把「读不到」当成「没有隔离」，
- *     会静默漏报「打不开的应用」，而递归分支却如实返回 null —— 两个分支口径不一致。
- */
 async function probeQuarantine(p, opts = {}) {
   const recursive = opts.recursive === true;
   try {
     if (!recursive) {
       const r = await exec.run('xattr', ['-px', QUARANTINE, p], { timeoutMs: 10_000 });
       if (r.code !== 0) {
-        // 退出码 1 有三义（本机实测）：
-        //   · 真的没有该属性   → `xattr: <p>: No such xattr: com.apple.quarantine`
-        //   · 路径不存在       → `xattr: No such file: <p>`
-        //   · 权限不足         → `xattr: [Errno 13] Permission denied: '<p>'`
-        // 只有第一种能判「没有隔离」，其余一律「无法判定」（present=null）——否则权限不足
-        // 会被静默当成「无隔离」而漏报。前端已按 hasQuarantine===null 渲染「隔离：未知」
-        // 并仍把它算作可操作项（app/web/views/unseal.js），所以语义是通的。
         const err = `${r.stderr || ''} ${r.stdout || ''}`;
         if (/no such xattr/i.test(err)) return { present: false, flags: null };
         return { present: null, flags: null };
@@ -175,11 +99,7 @@ function guessNeedsAdmin(p) {
   try { fs.accessSync(p, fs.constants.W_OK); return false; } catch { return true; }
 }
 
-/**
- * 预检单个输入 → PrecheckItem。
- * @param {string} raw
- * @returns {Promise<object>}
- */
+// 预检单个输入 → PrecheckItem。
 async function precheckOne(raw) {
   const input = String(raw == null ? '' : raw);
   const p = cleanPath(raw);
@@ -202,10 +122,7 @@ async function precheckOne(raw) {
   return item;
 }
 
-/**
- * GET /api/unseal/precheck?paths=a|b|c → { items: PrecheckItem[] }
- * @param {{paths?:string[]}} params
- */
+// GET /api/unseal/precheck?paths=a|b|c → { items: PrecheckItem[] }
 async function queryPrecheck(params) {
   const list = Array.isArray(params && params.paths) ? params.paths : [];
   const items = [];
@@ -213,9 +130,6 @@ async function queryPrecheck(params) {
   return { items };
 }
 
-// ---------------------------------------------------------------------------
-// 动作：解隔离
-// ---------------------------------------------------------------------------
 const actions = {
   /** 解隔离（批量；文件夹递归展开 .app） */
   unseal_paths: {
@@ -233,8 +147,6 @@ const actions = {
       return targets.map((t, i) => ({
         id: `unseal_${i}`,
         title: t.missing ? `路径不存在 ${t.path}` : `解隔离 ${path.basename(t.path)}`,
-        // ★ 完整路径随 step 下发（runner.snapshotTask 会展开 step 的自定义字段，历史也一并落盘）：
-        //   前端因此不必再用「正在处理:」日志的**位置**去重建路径 —— 丢一行日志就整体错位（2026-09-21 修）。
         path: t.path,
         run: async (ctx) => {
           if (t.missing) {
@@ -268,8 +180,6 @@ const actions = {
         return;
       }
       // 全失败才判 fail；部分成功视为 ok（对齐批量不中断语义）
-      // 注：与 brew.finalizeBatch 的条件**刻意不同** —— 那里额外要求 skip===0（按「未跳过项是否全失败」判），
-      // 而解隔离场景「有失败且无成功」就应该判 fail，不该因为还有被跳过项而显示为 ok。
       if (fail > 0 && ok === 0) {
         task.status = 'fail';
       } else {
@@ -283,17 +193,7 @@ const actions = {
   },
 };
 
-// ---------------------------------------------------------------------------
-// 只读查询：扫描 /Applications，找出「被隔离且无法打开」的应用
-// ---------------------------------------------------------------------------
-
-/**
- * 简易并发限流：最多 limit 个 fn 同时进行。
- * @template T
- * @param {T[]} items
- * @param {number} limit
- * @param {(item:T, i:number) => Promise<void>} fn
- */
+// 简易并发限流：最多 limit 个 fn 同时进行。
 async function mapLimit(items, limit, fn) {
   let i = 0;
   const worker = async () => {
@@ -324,12 +224,7 @@ function sweepOrphanIcons() {
   } catch { /* 目录不存在 / 读不了都不影响图标生成 */ }
 }
 
-/**
- * 取应用主图标，转成 PNG 的 data URI（sips 把最大的 .icns 缩放至 128px）。
- * 取不到（无 .icns / 转换失败）→ null，前端回退到字母头像。
- * @param {string} app
- * @returns {Promise<string|null>}
- */
+// 取应用主图标，转成 PNG 的 data URI（sips 把最大的 .icns 缩放至 128px）。
 async function appIconDataUri(app) {
   // 缓存键带上 mtime：应用被更新后图标失效重算，未被更新则直接命中（省掉一次 sips 子进程）
   let mtime = 0;
@@ -378,27 +273,11 @@ async function appIconDataUri(app) {
   finally { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } }
 }
 
-/**
- * GET /api/unseal/scan
- *   → { items:[{name,path,reason,icon}], total, quarantined, blocked, unevaluated }
- *
- * 判定口径：
- *   - 隔离：bundle 根带 `com.apple.quarantine`（见 probeQuarantine 的口径说明）。
- *   - 已批准：quarantine flags 的 0x40 位（USER_APPROVED）置位 —— 用户已在 Gatekeeper 弹窗
- *     点过「打开」，这类应用实际能打开，直接跳过（这是「误报」的根因修复）。
- *   - 无法打开：Gatekeeper 评估 `spctl -a -t exec` 退出码非 0（实测被拒=3、通过=0）。
- *   三者都满足（隔离 + 未批准 + spctl 拒绝）才纳入。
- *   - unevaluated：隔离了、但 spctl 评估本身失败（超时 / 异常 → 无法判定）的项数。**如实报出**，
- *     不猜「能打开」也不猜「打不开」。
- *
- * ★ 扫描只覆盖 `/Applications`（第 1 层），不扫 `~/Applications` —— 这是本功能的既定范围，
- *   按钮文案也写明了；要处理其它位置请走「手工粘贴」。
- */
+// GET /api/unseal/scan
 async function scanApplications() {
   const apps = findApps('/Applications', { maxDepth: APP_SCAN_DEPTH, skipHidden: true });
   /** @type {{app:string,flags:number|null}[]} */
   const quarantined = [];
-  // ① 快查隔离属性并解析 flags（实测 33 个应用约 89ms；xattr 是这一步的全部成本）
   await mapLimit(apps, 24, async (app) => {
     const q = await probeQuarantine(app);
     if (q.present) quarantined.push({ app, flags: q.flags });
@@ -413,18 +292,13 @@ async function scanApplications() {
     if (Number.isFinite(flags) && (flags & QTN_FLAG_USER_APPROVED)) return;
     let r;
     try {
-      // spctl 实测每次 0.7~1.4s（33 次串行 22.5s），是整轮扫描的瓶颈；并发 16 后整轮约 2~6s。
       r = await exec.run('spctl', ['-a', '-t', 'exec', '-vv', app], { timeoutMs: 15_000 });
     } catch (err) {
-      // ★ 单个应用评估失败（超时 / 进程异常）绝不能打断整轮扫描：旧写法没有 try/catch，
-      //   一个 15s 超时就会让 Promise.all 整体 reject → 前面几十个应用的结果全丢（2026-09-21 修）。
-      //   这里只计入「未评估」，让结果如实呈现。
       unevaluated += 1;
       return;
     }
     if (r.code === 0) return; // 能过 Gatekeeper → 实际能打开，跳过
     const raw = (r.stderr || r.stdout || '').trim();
-    // 取最后一行作原因：实测被拒时它是结论行（如 `source=no usable signature`），
     // 而 `origin=…` 那种行只出现在 accepted 的输出里（已被上面跳过）。
     const reason = raw ? raw.split('\n').filter(Boolean).pop() || 'Gatekeeper 拦截' : 'Gatekeeper 拦截';
     const icon = await appIconDataUri(app);

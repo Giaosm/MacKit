@@ -1,20 +1,4 @@
-/**
- * MacKit · 自更新（后端模块）
- *
- * MacKit 本体就是一个 git 检出（README 推荐的安装方式就是 git clone），所以
- * 「有没有新版本」= 本地 HEAD 与上游 origin/<branch> 比。对外只有两个入口：
- *   - queries.status()  本地状态 + （带缓存的）远端比较结果 —— 驱动总览那颗按钮
- *   - actions.update    fetch → 比较 → git pull --ff-only → 提示重启
- *
- * 三条纪律：
- *   - **只做 fast-forward**：`git pull --ff-only`，绝不产生 merge commit，也绝不
- *     stash / 丢弃任何本地改动。本仓库常常是开发者的脏工作区，宁可让 git 拒绝一次，
- *     也不能把没提交的活搞丢 —— 失败时原样把 git 的话转给用户。
- *   - **网络检查带缓存**（10 分钟）：总览是默认视图，不能每次打开都去 fetch；但用户
- *     想看真实状态时可以 `?force=1` 绕过缓存。
- *   - **更新完不自己重启**：重启要杀掉正在跑任务的进程（服务就是当前进程），
- *     交给用户点「关闭服务」再重新打开；日志里会把这件事说清楚。
- */
+// MacKit · 自更新（后端模块）
 
 import * as paths from './paths.js';
 import * as store from './store.js';
@@ -23,15 +7,7 @@ import * as git from './git.js';
 
 const { ERR, AppError } = exec;
 
-/**
- * 非强制查询的**防抖**间隔（30 秒）。
- *
- * ★ 2026-09-21 改（原为「结果缓存 10 分钟」）：那个值的唯一作用是避免每次进总览都跑一次
- *   `git fetch`，但代价是「远端刚有提交 → 界面最长 10 分钟仍显示『已是最新』，而且重启项目
- *   也没用（缓存在磁盘上）」，用户只能干等 —— 实测被这个坑到过。
- *   现在语义是「**每次打开都重新检查**」，只留 30 秒防抖：在视图之间来回切换不会连发 fetch，
- *   而人对 30 秒无感。「⟳ 重新检查」按钮（force）连这 30 秒也绕过。
- */
+// 非强制查询的**防抖**间隔（30 秒）。
 const CHECK_MIN_INTERVAL_MS = 30 * 1000;
 const CHECK_CACHE_KEY = 'selfupdate-check';
 /** 状态查询里的 fetch 超时 */
@@ -40,12 +16,7 @@ const CHECK_FETCH_TIMEOUT_MS = 15_000;
 const UPDATE_FETCH_TIMEOUT_MS = 90_000;
 const PULL_TIMEOUT_MS = 120_000;
 
-/**
- * 跑一条 git 命令；**非零退出即抛错**。
- * exec.run 只在 spawn 失败 / 超时 / 取消时 reject，退出码非零是正常 resolve ——
- * 原先这层判断由 exec.runWithChannel 代劳，通道移除后必须显式补上。
- * @param {Function} run exec.run 或步骤上下文的 ctx.exec.run
- */
+// 跑一条 git 命令；**非零退出即抛错**。
 async function gitOrThrow(run, desc, args, opts) {
   const res = await run('git', args, opts);
   if (res.code !== 0) {
@@ -54,36 +25,18 @@ async function gitOrThrow(run, desc, args, opts) {
   return res;
 }
 
-/**
- * ★ 正在进行的远端检查（并发去重）。总览 15s 健康轮询、用户点「检查更新」与视图 refresh
- * 会同时进来；并发跑多条 `git fetch` 会在 `.git` 的锁文件（如 `shallow.lock` /
- * `index.lock`）上互相争抢，轻则一条无谓失败、重则把两次结果都搅乱。
- * 复用进行中的 Promise（force:true 也一样：那一次 fetch 本身就是新的），
- * 并照 lib/env.js 的 snapshot() 那样在 `.finally()` 里清空。
- */
 let checkInflight = null;
 /** 上次**尝试**检查的时刻（成功/失败都算；仅进程内）—— 供 30s 防抖使用。 */
 let lastAttemptAt = 0;
 /** 上次检查结果（含失败），防抖窗口内直接复用它（否则离线时每次进总览都要干等一次超时）。 */
 let lastResult = null;
 
-/**
- * 在**仓库目录里**跑一条 git 命令。
- *
- * ★ 必须显式传 cwd：exec 层的子进程默认 `cwd` 是用户家目录（lib/exec.js 的
- *   `opts.cwd || paths.HOME`）。本项目此前的 git 调用全是 `config --global`，
- *   在家目录跑没问题；而仓库类命令（rev-parse / status / fetch / pull）在家目录里
- *   只会得到 `fatal: not a git repository`。
- */
+// 在**仓库目录里**跑一条 git 命令。
 function repoGit(args, opts = {}) {
   return git.run(args, { cwd: paths.REPO_DIR, ...opts });
 }
 
-/**
- * 读一个 commit 的摘要信息。
- * @param {string} rev
- * @returns {Promise<{commit:string, subject:string, date:number|null}|null>}
- */
+// 读一个 commit 的摘要信息。
 async function readCommit(rev) {
   const res = await repoGit(['log', '-1', '--pretty=format:%h%x1f%s%x1f%ct', rev]);
   if (res.code !== 0) return null;
@@ -107,13 +60,7 @@ async function upstreamRef(branch) {
   return branch ? `origin/${branch}` : null;
 }
 
-/**
- * 解析 `git status --porcelain` 的文件路径。
- *
- * ★ 不能用 paths.lines()：它会把行首的 `XY ` 状态码连着 trim 掉，再切片就切进路径里了。
- * @param {string} porcelain
- * @returns {string[]}
- */
+// 解析 `git status --porcelain` 的文件路径。
 function porcelainPaths(porcelain) {
   return String(porcelain || '')
     .split('\n')
@@ -123,16 +70,7 @@ function porcelainPaths(porcelain) {
     .filter((p) => p.length > 0);
 }
 
-/**
- * 本地未提交改动 与 本次更新要改的文件 的交集。
- *
- * 有交集时 `git pull` 必然拒绝（"Your local changes would be overwritten"）。
- * 与其等 git 报错（还会因为通道重试把同一段错误打印两遍），不如提前停手并说清是哪些文件。
- *
- * @param {string} upstream
- * @param {string} porcelain
- * @returns {Promise<string[]>}
- */
+// 本地未提交改动 与 本次更新要改的文件 的交集。
 async function findConflicts(upstream, porcelain) {
   const changedRes = await repoGit(['diff', '--name-only', `HEAD..${upstream}`]);
   if (changedRes.code !== 0) return [];
@@ -145,24 +83,11 @@ async function findConflicts(upstream, porcelain) {
   return out;
 }
 
-/**
- * 远端比较（fetch + rev-list），结果写磁盘缓存。
- *
- * ★ 只缓存「成功」的结果：fetchOk === false（网络抖动 / 代理挂了）不写缓存，
- *   否则一次瞬时失败会让 UI 连续 10 分钟显示「无法检查更新」，网络恢复了也看不到。
- * ★ 并发去重见模块头部的 checkInflight。
- *
- * @param {{force?:boolean}} [opts]
- * @returns {Promise<{value:any, cached:boolean}>}
- */
+// 远端比较（fetch + rev-list），结果写磁盘缓存。
 async function checkRemote(opts = {}) {
-  // ★ ① 已有一次检查在跑 → 直接复用它，不再发起第二条 fetch（避免抢 .git 锁）。
   //   force:true 也复用：那次 fetch 正在/即将拿到最新远端数据，对调用方就是「新鲜」的。
   if (checkInflight) return checkInflight;
 
-  // ★ ② 防抖（force 时跳过）：最近 30s 内已经查过（不管成功还是失败）就直接复用上次结果。
-  //   成功过的结果同时落盘（进程重启后仍可复用），失败只在进程内记着 —— 这样离线时
-  //   不会每次切回总览都干等一次 fetch 超时。
   if (opts.force !== true) {
     const cached = store.getCached(CHECK_CACHE_KEY);
     const cachedAt = (cached && cached.value && typeof cached.at === 'number') ? cached.at : 0;
@@ -172,7 +97,6 @@ async function checkRemote(opts = {}) {
     }
   }
 
-  // ★ ③ 真查：记下本次尝试（失败也算，供上面的防抖使用）
   lastAttemptAt = Date.now();
   checkInflight = computeRemote().finally(() => { checkInflight = null; });
   return checkInflight;
@@ -207,20 +131,13 @@ async function computeRemote() {
 
   const value = { upstream, behind, ahead, latest, fetchOk, fetchError, checkedAt: Date.now() };
   lastResult = value; // 供 30s 防抖复用（成功与失败都记）
-  // ★ 2026-09-21 修复：fetch 失败时**不写缓存**（仍照常返回 value）。
-  //   原实现无条件 setCached，导致瞬时网络故障被缓存 10 分钟：用户网络恢复后
-  //   UI 仍一直显示「无法检查更新」，直到 TTL 过期。成功才缓存，同一成功结果依旧 10 分钟内复用。
   if (fetchOk) {
     try { store.setCached(CHECK_CACHE_KEY, value); } catch { /* 缓存写失败不影响本次结果 */ }
   }
   return { value, cached: false };
 }
 
-/**
- * MacKit 自身的更新状态（总览那颗按钮的数据源）。
- * @param {{force?:boolean}} [opts] force=true 绕过缓存重新 fetch
- * @returns {Promise<any>}
- */
+// MacKit 自身的更新状态（总览那颗按钮的数据源）。
 export async function queryStatus(opts = {}) {
   const base = {
     managed: false, repo: paths.REPO_DIR, branch: null, remote: null,
@@ -250,7 +167,7 @@ export async function queryStatus(opts = {}) {
   };
 }
 
-// ------------------------------ 动作 ------------------------------
+// 动作
 /** 「检查并更新 MacKit」步骤：fetch → 比较 → pull --ff-only → 提示重启。 */
 function updateStep() {
   return {

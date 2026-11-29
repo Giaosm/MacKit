@@ -1,22 +1,4 @@
-/**
- * MacKit · 应用解隔离（视图）
- *
- * 语义移植自原 `shell/unseal.sh`（参考脚本已于 2026-09-16 从仓库移除）。
- *
- * 契约：
- *   - GET /api/unseal/precheck?path=a&path=b → { items:[{input,path,exists,isDir,hasQuarantine,
- *                                              needsAdmin,note?,discovered?}] }（每条路径一个 path 参数）
- *     ★ 用重复参数而不是 `|` 拼接：路径名本身可能含 `|`，拼接会把一项拆成两项，items 与输入错位。
- *   - GET /api/unseal/scan → { items:[{name,path,reason,icon}], total, quarantined, blocked, unevaluated }
- *     （unevaluated = 隔离了但 spctl 评估失败、无法判定的项数，如实显示不猜结论）
- *   - unseal.unseal_paths{ paths } → 逐项 xattr -dr；普通权限失败才降级 osascript 授权框
- *   - 结果三分类：ok / skip（授权被取消 = AUTH_CANCELLED，**黄色**，不是失败）/ fail（可复制路径）
- *
- * 单卡片布局：顶部工具条（一键扫描 + 手工粘贴），下方依次为「扫描结果（图标网格）」、
- * 「手工粘贴（列表）」、「结果」。浏览器安全限制：拿不到绝对路径时明确降级提示，绝不伪造路径。
- * 拖拽能力已移除（浏览器无法可靠读取拖入项绝对路径，实用性为零）。
- * 结果卡的「完整路径」直接读 step.path（后端随 step 下发）；不再依赖日志行的位置重建。
- */
+// MacKit · 应用解隔离（视图）
 
 export default {
   id: 'unseal',
@@ -28,15 +10,14 @@ export default {
     let updateStart = () => {};
     let updateScanBtn = () => {};
 
-    // ============================ 头部 ============================
+    // 头部
     root.append(el('div', { class: 'view-head' }, [
       el('div', {}, [el('h1', { text: '应用解隔离' }), el('div', { class: 'muted', text: '检查 /Applications 中被隔离且打不开的应用，或手工粘贴任意路径，批量移除 com.apple.quarantine。' })]),
-      // ★ 清空必须连扫描区一起重绘（2026-09-25 修）：此前只 render()（= 待处理 / 结果两块），
       //   扫描出来的图标网格与勾选仍留在页面上，用户还能对残留项点「解隔离选中」。
       el('button', { class: 'btn btn--ghost', type: 'button', text: '清空', on: { click: () => { S.paths = []; S.items = null; S.selected = new Set(); S.scan = null; S.scanSelected = new Set(); updateScanBtn(); renderScan(); render(); } } }),
     ]));
 
-    // ============================ 单一内容卡片 ============================
+    // 单一内容卡片
     const scanBtn = el('button', { class: 'btn btn--primary', type: 'button', text: '检查 /Applications', on: { click: () => runScan() } });
     const scanUnsealBtn = el('button', { class: 'btn', type: 'button', text: '解隔离选中', on: { click: () => unsealPaths(Array.from(S.scanSelected), true) } });
     const pasteBox = el('textarea', { rows: '2', placeholder: '或手工粘贴路径（每行一个，如 /Applications/Some.app 或 ~/Downloads/Bundle）', style: 'width:100%; font-family:var(--font-mono); font-size:12px; resize:vertical' });
@@ -47,8 +28,6 @@ export default {
     const resultBox = el('div');
 
     // 「解隔离选中」计数 + 扫描忙碌态。
-    // ★ 2026-09-21 修：updateScanBtn 此前只声明 `let updateScanBtn = () => {}` 却从未赋值 ——
-    //   死代码，导致按钮既没有已选数量、也不会在扫描中禁用（可以连点出多轮 spctl 风暴）。
     updateScanBtn = () => {
       const n = S.scanSelected.size;
       scanUnsealBtn.textContent = `解隔离选中（${n}）`;
@@ -65,7 +44,7 @@ export default {
       resultBox,
     ])));
 
-    // ============================ 逻辑 ============================
+    // 逻辑
     async function runScan() {
       if (S.scanning) return; // 双保险：后端也有 in-flight 去重，且按钮会同时被禁用
       S.scanning = true; S.scan = null; updateScanBtn(); renderScan();
@@ -208,9 +187,6 @@ export default {
       });
       if (!ok) return;
       if (fromScan) S.scanUnsealing = true;
-      // ★ runTask 返回 null 表示「已有任务在跑、本次没提交」（它内部已 toast）——
-      //   此时必须把标记复位，否则下一次**无关的** unseal 任务完成会被当成扫描收尾，
-      //   白跑一次 runScan()（2026-09-25 修）。
       try {
         if (await ctx.runTask('unseal', 'unseal_paths', { paths: pathsToUnseal }) === null) S.scanUnsealing = false;
       } catch { S.scanUnsealing = false; /* runTask 内部已 toast */ }
@@ -252,12 +228,7 @@ export default {
       );
     }
 
-    /**
-     * step → 完整路径：后端把完整路径随 step 下发（`step.path`，runner 会展开自定义字段）。
-     * ★ 2026-09-21 修：此前是「按顺序取捕获到的『正在处理:』日志行」（`S.logPaths[k++]`），
-     *   只要丢一行日志 / 切视图重挂载 / 刷新页面，整列路径就会错位，结果卡显示别人的路径。
-     *   旧历史任务没有 `path` 字段 → 回退到标题（basename 或「路径不存在 <全路径>」）。
-     */
+    // step → 完整路径：后端把完整路径随 step 下发（`step.path`，runner 会展开自定义字段）。
     function stepPath(s) {
       if (s && typeof s.path === 'string' && s.path) return s.path;
       const ttl = String((s && s.title) || '');

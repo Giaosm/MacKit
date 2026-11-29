@@ -1,23 +1,4 @@
-/**
- * MacKit · LibreTV（后端模块）
- *
- * 托管 LibreTV 本地影视聚合站：下载官方 Release 的 **Next.js standalone 预构建包**、
- * 解压、以子进程方式常驻，并提供启停 / 更新 / 卸载 / 状态检测。
- *
- * 为什么能这么轻（2026-11-25 调研结论，均已实测）：
- *   · 官方每个 release 附 `libretv-<版本>-standalone.tar.gz`（仅 9.0 MB）与 `SHA256SUMS`；
- *   · 包内是 Next.js standalone 产物（server.js + .next + public + node_modules），解压 48 MB；
- *   · 直接 `PASSWORD=xxx PORT=19080 HOSTNAME=127.0.0.1 node server.js` 即可，实测 82ms 起好；
- *   · 与 CPU 架构无关（x86_64 / arm64 通用），不需要 npm install、不需要 next build。
- *
- * 边界（有意为之）：
- *   · 不内置、不预置、不分发任何点播源 / 直播源 —— 只托管官方包体本身；
- *   · 默认只绑 127.0.0.1（`HOSTNAME`），局域网访问需要用户显式打开开关并在界面上看到警示；
- *   · 下载域名只有 github.com / release-assets.githubusercontent.com，是否走代理由系统层 TUN 决定。
- *
- * 进程模型沿用「pid 文件 + `ps` 核对命令行归属 + 对进程组发信号」那套已经踩过坑的做法：
- *   pid 被系统复用时宁可拒绝，也不误杀。
- */
+// MacKit · LibreTV（后端模块）
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,10 +29,6 @@ const ASSET_RE = /^libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz$/;
 const VERSION_DIR_RE = /^\d+(?:\.\d+)*$/;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// ---------------------------------------------------------------------------
-// 小工具
-// ---------------------------------------------------------------------------
 
 /** 版本号比较（点分段按数值，不看字符串：2.9.0 < 2.10.0）。 */
 function cmpVersion(a, b) {
@@ -90,19 +67,7 @@ function tailText(lines = 20) {
   return all.slice(-lines).join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// 状态（版本 / 端口 / 密码 / pid）
-// ---------------------------------------------------------------------------
-
-/**
- * 读 state.json。永远返回一个完整对象（缺字段用默认值补齐），
- * 这样调用方不需要到处写 `st && st.xxx`。
- *
- * `port` 是**配置值**（下次启动用），`livePort` 是**实际在跑的端口** —— 两者会短暂不同：
- * 运行中改端口后，进程还在旧端口上，重启才生效（`restartPending`）。
- * @returns {{version:string|null, port:number, livePort:number, password:string, lan:boolean,
- *   pid:number, startedAt:number, restartPending:boolean}}
- */
+// 读 state.json。永远返回一个完整对象（缺字段用默认值补齐），
 function readState() {
   const fallback = {
     version: null,
@@ -131,10 +96,7 @@ function readState() {
   } catch { return fallback; }
 }
 
-/**
- * 该去探测哪个端口：有 pid 且记了 livePort 就用它（运行中改过端口的情形），
- * 否则用配置端口（此时可能根本没有实例，探测是为了发现「非本应用启动的」服务）。
- */
+// 该去探测哪个端口：有 pid 且记了 livePort 就用它（运行中改过端口的情形），
 const probePort = (st) => (st.pid && st.livePort ? st.livePort : st.port);
 
 /** 合并写回 state.json（600）。写失败不致命：界面会如实显示「未运行」。 */
@@ -154,10 +116,6 @@ function clearPid(pid) {
   if (cur.pid && pid && cur.pid !== pid) return;
   writeState({ pid: 0, startedAt: 0, livePort: 0 });
 }
-
-// ---------------------------------------------------------------------------
-// 版本目录
-// ---------------------------------------------------------------------------
 
 const versionDir = (version) => path.join(paths.LIBRETV_DIR, version);
 
@@ -185,10 +143,6 @@ function pickVersion(st) {
   return ready.length ? ready[ready.length - 1] : null;
 }
 
-// ---------------------------------------------------------------------------
-// 端口
-// ---------------------------------------------------------------------------
-
 /** 端口是否可监听（仅判本机 127.0.0.1，够用：服务默认也只绑这里）。 */
 function isPortFree(port) {
   return new Promise((resolve) => {
@@ -208,13 +162,7 @@ async function pickPort(start) {
   throw new AppError(ERR.CMD_FAILED, `端口 ${from}~${from + 19} 全被占用，请换一个起始端口`);
 }
 
-/**
- * 等端口真正释放再继续。
- * 为什么不能只 sleep 一下：Next standalone 是主进程 + worker，SIGTERM 之后 worker 可能
- * 还占着监听 socket 几百毫秒，这时 isPortFree 会判「被占用」，于是顺延端口并持久化 ——
- * 用户只看到端口莫名其妙变了（2026-11-25 实测）。
- * @returns {Promise<boolean>} 超时仍被占 → false
- */
+// 等端口真正释放再继续。
 async function waitPortFree(port, timeoutMs = PORT_FREE_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -224,15 +172,6 @@ async function waitPortFree(port, timeoutMs = PORT_FREE_TIMEOUT_MS) {
   return isPortFree(port);
 }
 
-// ---------------------------------------------------------------------------
-// 探测
-// ---------------------------------------------------------------------------
-
-/**
- * 请求 `/api/status`。实测返回
- * `{ passwordRequired, verified, version, defaultSources, ... }`。
- * @returns {Promise<object|null>} 不可达 / 非 2xx / 非 JSON → null
- */
 async function probeStatus(port, timeoutMs = PROBE_TIMEOUT_MS) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/status`, {
@@ -250,20 +189,7 @@ function realish(p) {
   try { return fs.realpathSync(p); } catch { return p; }
 }
 
-/**
- * 核对 pid 是否真的是我们拉起的那份 LibreTV。
- *
- * 两条判据（任一成立即认）：
- *   ① `ps -o command=` 里含 `~/.mackit/libretv/`（手工用绝对路径起的情形，以及 shell 包装）；
- *   ② 该进程的 **cwd** 在 `~/.mackit/libretv/` 下（`lsof -d cwd`）。
- *
- * 为什么需要 ②（2026-11-25 实测）：Next.js standalone 的 server.js 一启动就把**进程标题**
- * 改成 `next-server (v15.5.26)`，`ps -o command=` 只剩这串，命令行里再也看不到脚本路径 ——
- * 只按 ① 判定的话，「停止」会永远认为「这不是我们拉起的进程」，接着启动又会拉起第二个实例抢端口。
- * cwd 是 server.js 自己 chdir 过去的版本目录，等价且更可靠。
- *
- * 结论：别的 next 服务（cwd 不在我们的目录里）不会被认成我们的，stop 依然不会误杀。
- */
+// 核对 pid 是否真的是我们拉起的那份 LibreTV。
 async function checkOwner(pid) {
   const roots = [paths.LIBRETV_DIR, realish(paths.LIBRETV_DIR)];
   const under = (p) => roots.some((root) => p === root || p.startsWith(root + path.sep));
@@ -278,11 +204,7 @@ async function checkOwner(pid) {
     .some((line) => under(realish(line.slice(1))));
 }
 
-/**
- * 归属结论的短缓存：状态页 5s 刷一次，每次都 spawn `ps` + `lsof` 两个子进程没必要。
- * 进程存活期间归属不会变，TTL 只用来兜住「pid 被系统复用」这种小概率。
- * 启停流程里用 forgetOwner() 主动失效，避免拿着旧结论做决定。
- */
+// 归属结论的短缓存：状态页 5s 刷一次，每次都 spawn `ps` + `lsof` 两个子进程没必要。
 let ownerCache = { pid: 0, at: 0, ours: false };
 const OWNER_TTL_MS = 10_000;
 const forgetOwner = () => { ownerCache = { pid: 0, at: 0, ours: false }; };
@@ -317,36 +239,20 @@ async function waitReady(ctx, pid, port) {
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// 网络
-// ---------------------------------------------------------------------------
-
-/**
- * 下载 / 查询用的 curl（统一超时与逐行日志）；非零退出即抛错。
- * 通道由系统层 TUN 分流决定，这里不再选路；`desc` 只用于失败时报错。
- */
-async function runNet(ctx, desc, args, extra = {}) {
-  const res = await ctx.exec.run('curl', args, {
-    timeoutMs: DOWNLOAD_TIMEOUT_MS,
-    onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
-    ...extra,
-  });
-  if (res.code !== 0) {
-    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
-  }
-  return res;
+// 下载 / 查询用的 curl（统一超时与逐行日志）；非零退出即抛错。
+function runNet(ctx, desc, args, extra = {}) {
+  return exec.runLogged(ctx, desc, 'curl', args, { timeoutMs: DOWNLOAD_TIMEOUT_MS, ...extra });
 }
 
-/**
- * 查最新 release：版本号 + standalone 包地址 + SHA256SUMS 地址。
- * @returns {Promise<{version:string, asset:{name:string,url:string,size:number}, sumsUrl:string|null, publishedAt:string|null}>}
- */
+// 查最新 release：版本号 + standalone 包地址 + SHA256SUMS 地址。
 async function fetchLatestRelease(ctx) {
-  const res = await runNet(ctx, '查询 LibreTV 最新版本',
-    ['-fsSL', '--max-time', '60', '-H', 'Accept: application/vnd.github+json', RELEASE_API],
-    { timeoutMs: 90_000 });
-  if (res.code !== 0) {
-    throw new AppError(ERR.NET_UNREACHABLE, '查询最新版本失败', paths.tailLines(res.stderr || res.stdout));
+  let res;
+  try {
+    res = await runNet(ctx, '查询 LibreTV 最新版本',
+      ['-fsSL', '--max-time', '60', '-H', 'Accept: application/vnd.github+json', RELEASE_API],
+      { timeoutMs: 90_000 });
+  } catch (err) {
+    throw new AppError(ERR.NET_UNREACHABLE, '查询最新版本失败', err && err.detail);
   }
   let data;
   try { data = JSON.parse(res.stdout); }
@@ -375,11 +281,7 @@ function findExpectedHash(sumsText, fileName) {
   return null;
 }
 
-/**
- * 下载 + 校验 + 解压到 `~/.mackit/libretv/<版本>/`。
- * 包内**没有顶层目录**（实测：`./server.js`、`./.next/`…），所以必须先把目标目录建好。
- * @returns {Promise<string>} 版本号
- */
+// 下载 + 校验 + 解压到 `~/.mackit/libretv/<版本>/`。
 async function prepareVersion(ctx, rel) {
   const version = rel.version;
   const target = versionDir(version);
@@ -390,11 +292,12 @@ async function prepareVersion(ctx, rel) {
   const tmp = path.join(os.tmpdir(), `mackit-libretv-${version}-${Date.now()}.tar.gz`);
   try {
     ctx.log('info', `下载 ${rel.asset.name}（${(rel.asset.size / 1024 / 1024).toFixed(1)} MB）…`);
-    const dl = await runNet(ctx, '下载 LibreTV 包',
-      ['-fsSL', '--retry', '2', '--max-time', '1800', '-o', tmp, rel.asset.url]);
-    if (dl.code !== 0) {
-      throw new AppError(ERR.NET_UNREACHABLE, `下载失败（curl 退出码 ${dl.code}）`,
-        '请确认代理（如 Shadowrocket 的 TUN）已开启、节点可用后重试');
+    try {
+      await runNet(ctx, '下载 LibreTV 包',
+        ['-fsSL', '--retry', '2', '--max-time', '1800', '-o', tmp, rel.asset.url]);
+    } catch (err) {
+      throw new AppError(ERR.NET_UNREACHABLE, '下载失败',
+        err && err.detail ? err.detail : '请确认代理（如 Shadowrocket 的 TUN）已开启、节点可用后重试');
     }
     const size = (() => { try { return fs.statSync(tmp).size; } catch { return 0; } })();
     if (!size) throw new AppError(ERR.IO_ERROR, '下载得到的文件为空', tmp);
@@ -433,10 +336,6 @@ async function prepareVersion(ctx, rel) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 内部启停（steps 与 update 的回滚共用）
-// ---------------------------------------------------------------------------
-
 function genPassword() {
   // 去掉容易看错的 0/O/1/l/I
   const alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -446,12 +345,7 @@ function genPassword() {
   return out;
 }
 
-/**
- * 启动（内部实现）。已在运行会抛 SKIP；端口被占则自动顺延并持久化。
- * @param {object} ctx
- * @param {string} version
- * @returns {Promise<{port:number, info:object}>}
- */
+// 启动（内部实现）。已在运行会抛 SKIP；端口被占则自动顺延并持久化。
 async function startVersion(ctx, version) {
   const dir = versionDir(version);
   if (!versionReady(version)) {
@@ -485,10 +379,6 @@ async function startVersion(ctx, version) {
     throw new AppError(ERR.ENV_MISSING, '未找到 node', `期望路径：${nodeBin}`);
   }
 
-  // ★ 传**绝对路径**而不是裸 `server.js`：pidOwnedByUs 靠 `ps -o command=` 里是否含
-  //   `~/.mackit/libretv/` 来认自己拉起的进程，而裸文件名不会出现在命令行里（只有 cwd 变），
-  //   那样 stop 会永远认不出自己的进程（2026-11-25 实测踩到）。Next standalone 的 server.js
-  //   自身会 `process.chdir(__dirname)`，用绝对路径启动不影响它找 .next / public。
   const pid = exec.spawnDetached('node', [path.join(dir, 'server.js')], {
     cwd: dir,
     outFile: paths.LIBRETV_LOG,
@@ -551,10 +441,6 @@ async function stopVersion(ctx) {
   clearPid(pid);
   ctx.log('ok', '服务已停止');
 }
-
-// ---------------------------------------------------------------------------
-// 动作
-// ---------------------------------------------------------------------------
 
 /** 安装步骤组（install 与 update 共用）。 */
 function prepareSteps(slot) {
@@ -786,10 +672,6 @@ const actions = {
   },
 };
 
-// ---------------------------------------------------------------------------
-// 查询
-// ---------------------------------------------------------------------------
-
 let statusCache = { at: 0, value: null };
 
 async function collectStatus() {
@@ -850,10 +732,7 @@ function firstLanIp() {
   return '127.0.0.1';
 }
 
-/**
- * GET /api/libretv/status
- * @param {{force?:boolean}} [params] force 绕过 2s 缓存（启停任务刚结束时前端必须带）
- */
+// GET /api/libretv/status
 async function status(params) {
   const force = !!(params && params.force === true);
   const now = Date.now();

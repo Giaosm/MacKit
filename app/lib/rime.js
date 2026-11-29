@@ -1,24 +1,4 @@
-/**
- * MacKit · Rime 输入法管家（后端模块）
- *
- * 语义移植自原 `shell/rime_ice.sh`（参考脚本已于 2026-09-16 从仓库移除，本文件为该功能的唯一事实源）。
- *
- * 关键约束：
- *   - 不引入任何 YAML 库：`squirrel.yaml` 用「行式解析器」自研，只认
- *     顶层 `preset_color_schemes:`、2 空格缩进的方案键、4+ 空格缩进的字段；
- *     跳过注释行、剥离行内注释、剥离引号。
- *   - `normalizeColor` 是全项目唯一的色值解析函数；Rime 的色值是 **BGR 顺序**，
- *     8 位视为 AABBGGRR（alpha 在前两位），6 位视为 BBGGRR（alpha=1），内部统一转成 #RRGGBB。
- *   - `native` 只有 `name` 没有色值 → colors=null（前端用中性色兜底，不报错）。
- *   - 兜底链：**build/squirrel.yaml → squirrel.yaml → 内置 22 款（无色值）**，**不报错**。
- *     优先 build 是因为那才是 Squirrel 运行时加载的部署产物（custom patch 已合并）。
- *   - 写 squirrel.custom.yaml 前不做自动备份（2026-09-16 起自动备份已移除，
- *     配置迁移走「备份中心」的 WebDAV 备份）。
- *   - `patch_yaml` 双语义：键已存在→原地替换该行；不存在→在 `patch:` 之后插入；
- *     无 `patch:`→先追加 `patch:` 再插入。
- *   - 皮肤列表以 squirrel.yaml 里实际存在的 `preset_color_schemes` 为准（含用户自加的
- *     自定义皮肤），名称取各方案的 `name:` 字段；SKIN_IDS / SKIN_NAMES 只在解析不出时兜底。
- */
+// MacKit · Rime 输入法管家（后端模块）
 
 import fs from 'node:fs';
 import * as paths from './paths.js';
@@ -27,13 +7,9 @@ import { parseRimeAppearance } from './rime-appearance.js';
 
 const { ERR, AppError } = exec;
 
-/** 联网安装类超时（走代理） */
+/** 联网安装类超时（下载动辄几百 MB） */
 const NET_TIMEOUT = 1_800_000;
 const PLUM_GIT_URL = 'https://github.com/rime/plum.git';
-
-// ---------------------------------------------------------------------------
-// 常量表（唯一事实源：本文件）
-// ---------------------------------------------------------------------------
 
 /** 8 个输入方案 id */
 const SCHEME_IDS = Object.freeze([
@@ -55,11 +31,7 @@ const SKIN_IDS = Object.freeze([
   'clean_white', 'apathy', 'dust', 'mojave_dark', 'solarized_light',
   'solarized_dark', 'retro_green', 'retro_orange',
 ]);
-/**
- * 兜底皮肤名称（顺序与 SKIN_IDS 严格一一对应），仅在解析不到 yaml `name:` 时使用。
- * 注：`星際我爭霸`（第 12 项）是历史遗留的错别字（应为"星際爭霸"），保留原样，
- * 以免与既有用户已见到的名称不一致。
- */
+// 兜底皮肤名称（顺序与 SKIN_IDS 严格一一对应），仅在解析不到 yaml `name:` 时使用。
 const SKIN_NAMES = Object.freeze([
   '純粹的形式／Purity of Form Custom', '系統配色', '碧水／Aqua', '青天／Azure',
   '明月／Luna', '墨池／Ink', '孤寺／Lost Temple', '暗堂／Dark Temple',
@@ -77,17 +49,7 @@ const LAYOUTS = Object.freeze([
   { index: 4, layout: 'linear', orientation: 'vertical', label: '横向候选 + 垂直文字' },
 ]);
 
-/**
- * 关心的颜色字段 → SkinColors 键。
- *
- * ★ 2026-11-29 修（预览与实际不符的根因）：此前把 `text_color` 与 `candidate_text_color`
- *   合并成同一个 `text` 键，`hilited_*` 同理。但 Squirrel 里它们是**不同区域**：
- *     · text_color / hilited_text_color            → 输入区（拼音串）
- *     · candidate_text_color                        → 未高亮的候选词
- *     · hilited_candidate_text_color / back_color   → 当前选中的候选
- *   合并后谁先命中谁赢，于是「ink / aqua 这类同时定义两组的皮肤」整套颜色错位，
- *   预览看起来和实际打字完全不同。现在一个字段一个键，回退链交给前端按区域决定。
- */
+// 关心的颜色字段 → SkinColors 键。
 const COLOR_FIELDS = Object.freeze({
   back_color: 'back',
   border_color: 'border',
@@ -104,10 +66,7 @@ const COLOR_FIELDS = Object.freeze({
   hilited_candidate_label_color: 'hilitedCandidateLabel',
 });
 
-/**
- * 非颜色字段 → meta 键。预览要「像」，光有颜色不够：
- * 圆角、字号、编号格式、候选排列方式、边框厚度都直接决定观感。
- */
+// 非颜色字段 → meta 键。预览要「像」，光有颜色不够：
 const META_FIELDS = Object.freeze({
   corner_radius: 'cornerRadius',
   border_height: 'borderHeight',
@@ -122,24 +81,11 @@ const META_FIELDS = Object.freeze({
 /** meta 里按数字解析的键（其余按字符串 / 布尔） */
 const NUMERIC_META = new Set(['cornerRadius', 'borderHeight', 'borderWidth', 'fontPoint', 'labelFontPoint']);
 
-// ---------------------------------------------------------------------------
-// 小工具
-// ---------------------------------------------------------------------------
 const readTextSafe = paths.readTextSafe;
 const writeTextSafe = paths.writeText;
 function escapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
-/**
- * 读取一个「即将被整份覆盖」的配置文件。
- *
- * ★ 为什么不能写成 `readTextSafe(p) || ''`（2026-09-25 修，P0）：readTextSafe 对
- *   ENOENT / EACCES / EMFILE **一律**返回 null，把它当「空文件」继续覆盖，就会在
- *   「读不到但可写」的情形下（ACL 拒读允许写 / 只写模式 / 瞬时 EMFILE）把用户的
- *   Rime 配置整份替换成几行补丁 —— 而本模块明确**不做自动备份**，属于不可逆的数据破坏。
- *   sysinit.js 与 brew.js 的同类写入点早有 `text === null` 护栏，这里补齐。
- * @param {string} p
- * @returns {string} 真不存在 → ''（新建）；存在且可读 → 原文；存在但读不到 → 抛 IO_ERROR
- */
+// 读取一个「即将被整份覆盖」的配置文件。
 function readBeforeOverwrite(p) {
   const text = readTextSafe(p);
   if (text !== null) return text;
@@ -157,35 +103,12 @@ function unquote(s) {
   return v.trim();
 }
 
-/**
- * 剥离行内注释：只删除「行内空白 + #」起的尾部注释，保留作为颜色字面量前缀的 `#`。
- * 覆盖「按 # 截断取值」的意图，同时对 `#RRGGBB` 形式更安全。
- */
+// 剥离行内注释：只删除「行内空白 + #」起的尾部注释，保留作为颜色字面量前缀的 `#`。
 function stripInlineComment(v) {
   return String(v == null ? '' : v).replace(/\s#.*$/, '').trim();
 }
 
-// ---------------------------------------------------------------------------
-// 色值解析（★ 全项目唯一）
-// ---------------------------------------------------------------------------
-
-/**
- * 归一化一个颜色字面量。
- *
- * ★ 2026-11-29 重大修正：Rime / Squirrel 的颜色是 **BGR 顺序**（官方文档与 yaml 注释都写明
- *   「24 位色值，16 进制，BGR 顺序」），不是 CSS 的 RGB。
- *   此前按 RGB 直读，红蓝通道整个对调 —— 这就是「预览和实际打字完全不一样」的真正原因：
- *     apathy 的 hilited_candidate_text_color: 0xEE6E00 实际是 #006EEE 天蓝（不是 #EE6E00 橙）
- *     google 的 hilited_candidate_back_color: 0xCE7539 实际是 #3975CE 蓝（Google 蓝）
- *   交叉验证：retro_orange（琥珀色）的 0x0093FF 按 BGR 是 #FF9300 琥珀，按 RGB 是蓝色 ——
- *   皮肤名与 BGR 解释吻合，与 RGB 解释矛盾。
- *
- *   - 6 位（`0xAABBCC` 等）→ **BBGGRR**：内部转成 `#RRGGBB`、alpha=1
- *   - 8 位（`0xcc000000` 等）→ **AABBGGRR**：alpha=AA/255，颜色部分按 BGR 转成 `#RRGGBB`
- *   - 无法识别 → `{hex:'#CCCCCC', alpha:1, valid:false}`
- * @param {string} raw
- * @returns {{hex:string, alpha:number, valid:boolean}}
- */
+// 归一化一个颜色字面量。
 /** Rime 的 BBGGRR 片段 → CSS 的 #RRGGBB（两边字节序相反）。 */
 const bgrToHex = (chunk) => `#${chunk.slice(4, 6)}${chunk.slice(2, 4)}${chunk.slice(0, 2)}`.toUpperCase();
 
@@ -209,17 +132,7 @@ function normalizeColor(raw) {
   return { ...INVALID };
 }
 
-// ---------------------------------------------------------------------------
-// squirrel.yaml 行式解析器（★ 高风险，必须精确）
-// ---------------------------------------------------------------------------
-
-/**
- * 解析 squirrel.yaml 的 `preset_color_schemes:` 段，得到 id → { colors, meta }。
- * ★ name 不再解析：唯一调用方 readSkins 一律用 SKIN_NAMES（本文件头注明的唯一事实源），
- *   解析出来的 name 是死数据（2026-09-19 删）。
- * @param {string} text
- * @returns {Map<string, {colors:(Object|null), meta:Object}>}
- */
+// 解析 squirrel.yaml 的 `preset_color_schemes:` 段，得到 id → { colors, meta }。
 function parseSquirrelSchemes(text) {
   const map = new Map();
   const lines = String(text == null ? '' : text).split(/\r?\n/);
@@ -239,9 +152,6 @@ function parseSquirrelSchemes(text) {
   for (const raw of lines) {
     const line = raw.replace(/\r$/, '');
     if (!inSchemes) {
-      // 放宽到「可带前导空白 / 行尾注释」（2026-09-25 修）：原正则要求顶格且冒号后直接换行，
-      // 一旦写法略有不同就整段认不出来 → 静默走兜底链降级成「22 个名字 + 无色值」，
-      // 界面上没有任何提示，极难排查。
       if (/^\s*preset_color_schemes\s*:/.test(line)) inSchemes = true;
       continue;
     }
@@ -268,12 +178,7 @@ function applyField(cur, key, rawValue) {
   if (key === 'name') cur.nameRaw = value;
 }
 
-/**
- * 解析顶层 `style:` 段里的 2 空格子键（全局默认值）。
- * 皮肤没写的字段继承这里 —— 不读它，预览就只能瞎猜（例如实际是 linear 却按 stacked 画）。
- * @param {string} text
- * @returns {Object} 形如 { corner_radius: '7', ... } 的原始字符串字典
- */
+// 解析顶层 `style:` 段里的 2 空格子键（全局默认值）。
 function parseStyleFields(text) {
   const out = {};
   let inStyle = false;
@@ -330,19 +235,7 @@ function builtinName(id) {
   return i >= 0 ? SKIN_NAMES[i] : id;
 }
 
-/**
- * 读取皮肤列表（兜底链：**build/squirrel.yaml → squirrel.yaml → 内置 22 款**），**永不抛错**。
- *
- * ★ 2026-11-29 改为 build 优先：Squirrel 运行时加载的是部署产物 build/squirrel.yaml，
- *   squirrel.custom.yaml 的 patch（如把 color_scheme 改成 apathy、把 stacked 改成 linear）
- *   在部署时才合并进去。此前读源文件，于是「全局布局 / 圆角 / 字号」全是 patch 之前的旧值，
- *   预览自然和实际输入法对不上。源文件只在没部署过时兜底。
- *
- * 同时**不再写死列表**：以文件里实际存在的 `preset_color_schemes` 为准（用户添加的自定义
- * 皮肤如 purity_of_form_custom 以前根本进不了列表），name 取 yaml 的 `name:` 字段。
- *
- * @returns {{schemes:Array<{id:string,name:string,colors:Object|null,meta:Object,hasColors:boolean}>, source:'build'|'squirrel'|'degraded'}}
- */
+// 读取皮肤列表（兜底链：**build/squirrel.yaml → squirrel.yaml → 内置 22 款**），**永不抛错**。
 function readSkins() {
   const pick = (file) => {
     const text = readTextSafe(file);
@@ -375,20 +268,7 @@ function readSkins() {
   return { schemes, source };
 }
 
-// ---------------------------------------------------------------------------
-// squirrel.custom.yaml 写入（patch_yaml 双语义）
-// ---------------------------------------------------------------------------
-
-/**
- * 在 `parent:` **嵌套块**里落地 `parent/child` 键：
- *   · 块里已有 `child:` → 就地改值（保留行尾注释）；
- *   · 块在、但 `child:` 缺失 → 插进该块（按块内最后一个子键的缩进），**不**另插扁平键；
- *   · 没有该 parent 块 → 返回 null（调用方回落扁平插入）。
- * @param {string[]} lines
- * @param {string} key 形如 `style/color_scheme`
- * @param {string} value
- * @returns {string[]|null}
- */
+// 在 `parent:` **嵌套块**里落地 `parent/child` 键：
 function patchYamlNested(lines, key, value) {
   const segs = String(key).split('/');
   if (segs.length !== 2) return null;
@@ -420,32 +300,16 @@ function patchYamlNested(lines, key, value) {
   return null;
 }
 
-/**
- * patch_yaml：命中 `^\s*<key>:` 则原地替换该行值（保留行尾注释），
- * 否则就地更新嵌套写法（`style:` 下的 `color_scheme:`），
- * 再否则在顶层 `patch:` 行之后插入；无 `patch:` 行则先追加 `patch:`。
- * @param {string} text
- * @param {string} key
- * @param {string} value
- * @returns {string}
- */
+// patch_yaml：命中 `^\s*<key>:` 则原地替换该行值（保留行尾注释），
 function patchYaml(text, key, value) {
   let lines = String(text == null ? '' : text).split('\n');
   if (lines.length === 1 && lines[0] === '') lines = []; // 空文件：不留前导空行
   const re = new RegExp(`^(\\s*)${escapeRe(key)}:`);
   for (let i = 0; i < lines.length; i += 1) {
     if (!re.test(lines[i])) continue;
-    // 原地替换 + **保留行尾注释**（此前整行重写会把 `style/color_scheme: ink # 我喜欢的` 的注释吞掉）
     lines[i] = `${re.exec(lines[i])[1]}${key}: ${value}${trailingYamlComment(lines[i])}`;
     return lines.join('\n');
   }
-  // ★ 嵌套写法兜底（2026-09-25 修）：用户写的是
-  //     patch:
-  //       style:
-  //         color_scheme: ink
-  //   时，只认扁平键就会**再插入一份扁平表示**，同一配置路径出现两种写法，而读取侧
-  //   （rime-appearance.js 与「当前皮肤」状态卡）只认扁平 → 界面显示为空、点了「应用外观」
-  //   也说不清最终以哪个为准。这里优先就地改嵌套块里的同名子键。
   const nested = patchYamlNested(lines, key, value);
   if (nested) return nested.join('\n');
   const patchIdx = findPatchLine(lines);   // 与 mergeGrammarPatch 共用同一套「什么算 patch 行」的判定
@@ -460,13 +324,7 @@ function readCurrentAppearance() {
   return parseRimeAppearance(readTextSafe(paths.RIME_CUSTOM));
 }
 
-/**
- * 从 YAML 文本中解析第一个 `- schema: X` 列表项（纯函数）。
- * 用于 schema_list：build/default.yaml 是部署后的编译结果（真实生效），
- * default.custom.yaml 是 patch 源（兼容 `patch:` 与 `__patch:`/Rx 两种格式）。
- * @param {string} text
- * @returns {string|null}
- */
+// 从 YAML 文本中解析第一个 `- schema: X` 列表项（纯函数）。
 function parseFirstSchema(text) {
   const m = /^[ \t]*-[ \t]*schema:[ \t]*["']?([\w-]+)/m.exec(String(text == null ? '' : text));
   return m ? m[1] : null;
@@ -479,11 +337,7 @@ function readCurrentSchema() {
       || 'rime_ice';
 }
 
-/**
- * 扫描 Rime 目录下已安装的语法模型（*.gram），按文件名排序。
- * rime-ice 官方配方安装的即「万象」模型（wanxiang-lts-zh-hans.gram，来自 amzxyz/RIME-LMDG）。
- * @returns {Array<{name:string, size:number}>}
- */
+// 扫描 Rime 目录下已安装的语法模型（*.gram），按文件名排序。
 function readGrammarModels() {
   try {
     return fs.readdirSync(paths.RIME_DIR)
@@ -499,35 +353,15 @@ function readGrammarModels() {
   }
 }
 
-/**
- * 解析 rime_ice.dict.yaml 里的 `version: "YYYY-MM-DD"`（纯函数）。
- * 上游（iDvel/rime-ice）在每次词库更新时同步该版本号，可直接对比判断「词库是否有新版本」。
- * @param {string} text
- * @returns {string|null}
- */
+// 解析 rime_ice.dict.yaml 里的 `version: "YYYY-MM-DD"`（纯函数）。
 function parseDictVersion(text) {
   const m = /^[ \t]*version:[ \t]*["']?(\d{4}-\d{2}-\d{2})["']?[ \t]*(?:#.*)?$/m.exec(String(text == null ? '' : text));
   return m ? m[1] : null;
 }
 
-// ---------------------------------------------------------------------------
-// 动作辅助
-// ---------------------------------------------------------------------------
-
-/**
- * 联网执行（统一超时与逐行日志）。通道由系统层 TUN 分流决定，这里不再选路；
- * `desc` 只用于失败时报错。
- */
-async function runNet(ctx, desc, bin, args, extra = {}) {
-  const res = await ctx.exec.run(bin, args, {
-    timeoutMs: NET_TIMEOUT,
-    onLine: (line, stream) => { if (line.trim()) ctx.log(stream === 'stderr' ? 'warn' : 'info', line); },
-    ...extra,
-  });
-  if (res.code !== 0) {
-    throw new AppError(ERR.CMD_FAILED, `${desc}失败`, paths.tailLines(res.stderr || res.stdout));
-  }
-  return res;
+// 联网执行（统一超时与逐行日志）。通道由系统层 TUN 分流决定，这里不再选路；
+function runNet(ctx, desc, bin, args, extra = {}) {
+  return exec.runLogged(ctx, desc, bin, args, { timeoutMs: NET_TIMEOUT, ...extra });
 }
 
 /** 检查 git 可用。 */
@@ -575,8 +409,6 @@ function resolveScheme(raw, fallbackDefault) {
   if (!s) return 'rime_ice';
   if (SCHEME_IDS.includes(s)) return s;
   // 回落分支只放行 rime_ice / double_pinyin_* 这类变体名。**必须排除路径分隔符与 `.`**：
-  // 该值会被 grammarCustomPath 拼成 `${schema}.custom.yaml`，若放任 `double_pinyin/../../x`
-  // 通过，就会读写 ~/Library/Rime 之外的路径。
   if (/^(rime_ice|double_pinyin[A-Za-z0-9_-]*)$/.test(s)) return s;
   if (fallbackDefault) return 'rime_ice';
   throw new AppError(ERR.PARSE_FAILED, `无效方案名：${s}`);
@@ -586,8 +418,6 @@ function resolveScheme(raw, fallbackDefault) {
 function pickAppearance(params) {
   const skin = String(params.skin == null ? '' : params.skin).trim();
   // skin 会被 patchYaml 直接拼进 YAML 的**值位**（`style/color_scheme: <skin>`），
-  // 带换行即可注入任意配置行 → 先用字符集regexp挡注入，再确认是文件里真实存在的皮肤
-  // （2026-11-29：列表不再写死，用户自加的 scheme 也要能选，所以从「对照 SKIN_IDS」改为「对照解析结果」）
   if (skin) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(skin)) throw new AppError(ERR.PARSE_FAILED, `无效皮肤名：${skin}`);
     if (!readSkins().schemes.some((s) => s.id === skin)) throw new AppError(ERR.PARSE_FAILED, `未知皮肤：${skin}`);
@@ -596,12 +426,9 @@ function pickAppearance(params) {
   return { skin, layoutDef };
 }
 
-/**
- * 写入外观配置（patch → 落盘），apply_appearance 专用。
- */
+// 写入外观配置（patch → 落盘），apply_appearance 专用。
 function writeAppearanceConfig(ctx, skin, layoutDef) {
   if (!paths.exists(paths.RIME_DIR)) throw new AppError(ERR.NOT_FOUND, `Rime 目录不存在：${paths.RIME_DIR}`);
-  // ★ 读失败必须中止（不能回落空串）：否则会在「读不到但可写」时把整份外观配置覆盖掉
   let text = readBeforeOverwrite(paths.RIME_CUSTOM);
   if (skin) {
     text = patchYaml(text, 'style/color_scheme', skin);
@@ -640,11 +467,6 @@ function installBaseSteps(installed) {
 // 模型是独立共享文件（下载一次全方案可用）；方案通过 ${schema}.custom.yaml 的 grammar 补丁决定是否启用。
 const GRAMMAR_MODEL_NAME = 'wanxiang-lts-zh-hans.gram';
 // 万象的两个仓库很容易搞混，写清楚：
-//   · amzxyz/rime-wanxiang       —— 输入方案本体（rime-wanxiang-base.zip / -lite / -pure / 各双拼变体）
-//   · amzxyz/rime-wanxiang-data  —— 数据与模型仓库（2026-11 由 amzxyz/RIME-LMDG 改名而来）
-// `.gram` 语法模型**只在后者**的 Releases 里，所以下载与版本检测都指向它。
-// 统一用改名后的官方名：旧名目前仍是 301 永久重定向（实测 200、落到同一 asset UUID），
-// 但没必要依赖重定向多跳一次。
 const GRAMMAR_REPO = 'amzxyz/rime-wanxiang-data';
 const GRAMMAR_MODEL_URL = `https://github.com/${GRAMMAR_REPO}/releases/download/LTS/${GRAMMAR_MODEL_NAME}`;
 const GRAMMAR_RELEASE_API = `https://api.github.com/repos/${GRAMMAR_REPO}/releases/tags/LTS`;
@@ -717,12 +539,7 @@ function findPatchLine(lines) {
   return -1;
 }
 
-/**
- * 定位 plum Rx 写法里的补丁体：`  - patch/+:` 这一行，体在它**之下**（缩进更深）。
- * 官方 grammar 配方生成的就是这种形态（本机 ~/Library/Rime/rime_ice.custom.yaml 即如此）。
- * @param {string[]} lines
- * @returns {{header:number, baseIndent:string}|null}
- */
+// 定位 plum Rx 写法里的补丁体：` - patch/+:` 这一行，体在它**之下**（缩进更深）。
 function findRxPatchBody(lines) {
   for (let i = 0; i < lines.length; i += 1) {
     if (!/^\s*-\s*patch\/\+:\s*(#.*)?$/.test(lines[i])) continue;
@@ -739,12 +556,7 @@ function findRxPatchBody(lines) {
   return null;
 }
 
-/**
- * 把一个 grammar 补丁块合并进**已经取出的 patch 体**，返回新的体行。
- * @param {string[]} body 体行（保留原有缩进）
- * @param {string} baseIndent 体行的基准缩进
- * @returns {string[]}
- */
+// 把一个 grammar 补丁块合并进**已经取出的 patch 体**，返回新的体行。
 function mergeIntoPatchBody(body, baseIndent) {
   const baseLen = baseIndent.length;
   const out = [];
@@ -765,20 +577,7 @@ function mergeIntoPatchBody(body, baseIndent) {
   return [...GRAMMAR_BLOCK_LINES.map((l) => baseIndent + l), ...out];
 }
 
-/**
- * 把语法补丁**合并**进已有的 ${schema}.custom.yaml —— 绝不覆盖用户自己的 patch。
- *
- * 语义：其它键原样保留；只把 MacKit 管的那几个键替换成最新值；没有 patch 容器就补一个。
- * 幂等：重复执行结果一致。
- *
- * ★ 2026-09-25 修（此前会**毁掉**官方 Rx 块）：本函数过去只认顶层 `patch:` 行，而 plum 的
- *   grammar 配方生成的是 `__patch:` + `  - patch/+:` 形态 —— 于是它既找不到容器（另起一个
- *   顶层 `patch:`，同一文件出现两套 patch 机制），又会把 `- patch/+:` 下的 `grammar:` 当
- *   「旧块」摘掉，把官方块掏空成 `- patch/+:`（值为 null）。现在两种写法都识别，并且只在
- *   **对应的容器体内部**做替换。
- * @param {string} text 现有文件内容
- * @returns {string} 合并后的内容
- */
+// 把语法补丁**合并**进已有的 ${schema}.custom.yaml —— 绝不覆盖用户自己的 patch。
 function mergeGrammarPatch(text) {
   const lines = String(text == null ? '' : text).split('\n');
   while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
@@ -808,14 +607,9 @@ function mergeGrammarPatch(text) {
   return `${[...lines.slice(0, start), ...merged, ...lines.slice(end)].join('\n')}\n`;
 }
 
-/**
- * 为方案启用万象语法模型。
- * ★ 必须合并写入：${schema}.custom.yaml（尤其 rime_ice.custom.yaml）是用户最常放
- *   自定义补丁的文件，整文件覆盖会把用户补丁一并抹掉。
- */
+// 为方案启用万象语法模型。
 function applyGrammarPatch(ctx, schema) {
   const p = grammarCustomPath(schema);
-  // ★ 读失败必须中止（不能当成「文件为空」直接覆盖）—— 见 readBeforeOverwrite 的注释。
   const existing = readBeforeOverwrite(p);
   if (existing.trim() === '') {
     paths.writeText(p, GRAMMAR_PATCH_TEXT);
@@ -841,7 +635,6 @@ const GRAMMAR_PATCH_LINES = new Set([
 function removeGrammarPatch(ctx, schema) {
   const p = grammarCustomPath(schema);
   if (!paths.exists(p)) { ctx.log('info', `${schema} 未启用语法模型，无需移除`); return; }
-  // ★ 读失败不能报「未启用」（那是静默失败：用户以为移除成功）：存在却读不到 → 明确抛错。
   const text = readBeforeOverwrite(p);
   if (text.trim() === '') {
     // 空文件：没有任何补丁可移除，但仍按存在处理（下面会删掉这个空文件）
@@ -852,8 +645,6 @@ function removeGrammarPatch(ctx, schema) {
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#') && !GRAMMAR_PATCH_LINES.has(l));
   if (foreign.length) {
-    // ★ 错误码语义（2026-09-25 修）：这是「拒绝自动执行、需要人工判断」，不是 IO 故障；
-    //   原先用 IO_ERROR → HTTP 500，把可处理的用户情形报成了服务端异常。
     throw new AppError(ERR.FORBIDDEN, `${schema}.custom.yaml 含语法补丁之外的配置，为避免误删请手动处理：${p}`, foreign.slice(0, 3).join(' | '));
   }
   try { fs.unlinkSync(p); }
@@ -868,19 +659,16 @@ function grammarDownloadStep() {
     run: async (ctx) => {
       const target = grammarModelPath();
       const tmp = target + '.download';
-      // ★ 2026-09-21 修复：清理 tmp 必须覆盖「抛异常」路径。以前只在 curl 返回非零码时
-      //   删 .download；而用户取消 / 超时 / 代理失败都会让 runNet **抛 AppError**，
-      //   流程直接跳走，那个约 400MB 的半成品文件就永久留在磁盘上没人回收。
-      //   这里用 moved 标记 + finally：任何失败（抛异常或非零码）都清掉 tmp，
-      //   只有成功 rename 到 target 后才保留（EPERM → copyFileSync + unlink 同属成功）。
       let moved = false;
       try {
         ctx.log('info', `开始下载：${GRAMMAR_MODEL_URL}`);
-        const res = await runNet(ctx, '下载万象模型', 'curl',
-          ['-fsSL', '--retry', '2', '--max-time', '1700', '-o', tmp, GRAMMAR_MODEL_URL],
-          { timeoutMs: NET_TIMEOUT });
-        if (res.code !== 0) {
-          throw new AppError(ERR.NET_UNREACHABLE, `模型下载失败（curl 退出码 ${res.code}），可稍后重试`);
+        try {
+          await runNet(ctx, '下载万象模型', 'curl',
+            ['-fsSL', '--retry', '2', '--max-time', '1700', '-o', tmp, GRAMMAR_MODEL_URL],
+            { timeoutMs: NET_TIMEOUT });
+        } catch (err) {
+          // 归成 NET_UNREACHABLE（而不是 CMD_FAILED）：界面按它提示「检查网络 / 代理」
+          throw new AppError(ERR.NET_UNREACHABLE, '万象模型下载失败，可稍后重试', err && err.detail);
         }
         // 常驻进程 rename 可能被 macOS 拒（EPERM，见 store.js writeJsonSafe 同款注释）→ 降级复制
         try {
@@ -901,9 +689,6 @@ function grammarDownloadStep() {
 
 const DEPLOY_STEP = { id: 'deploy', title: '重新部署', run: async (ctx) => { await deployRime(ctx); } };
 
-// ---------------------------------------------------------------------------
-// 动作定义
-// ---------------------------------------------------------------------------
 const actions = {
   /** 安装 / 更新词库：先判断本地是否已安装——
    *  未安装 → 按默认配置完整安装一次；已安装 → 仅更新词库（同一条官方命令）。 */
@@ -981,32 +766,17 @@ const actions = {
 
 };
 
-// ---------------------------------------------------------------------------
-// 只读查询
-// ---------------------------------------------------------------------------
-
 /** GET /api/rime/skins → SkinResult */
 async function querySkins() { return readSkins(); }
 
 const RIME_ICE_DICT_RAW = 'https://raw.githubusercontent.com/iDvel/rime-ice/main/rime_ice.dict.yaml';
-/** 词库分片目录的提交 Atom 源（非 GitHub REST API：无认证限流问题）。
- *  上游日常词库更新（加词/修词）改的是 cn_dicts/*.yaml（中文）与 en_dicts/*.yaml（英文），
- *  主文件 rime_ice.dict.yaml 及其 version 字段可能长期不动（实测 2026-09-14 的 3 次 dict
- *  提交均在 en_dicts，主文件停在 2026-01-26），因此「有没有新版本」以两个分片目录的
- *  最新提交时间为准，version 仅作参考展示。 */
+// 词库分片目录的提交 Atom 源（非 GitHub REST API：无认证限流问题）。
 const RIME_ICE_DICT_ATOMS = [
   'https://github.com/iDvel/rime-ice/commits/main/cn_dicts.atom',
   'https://github.com/iDvel/rime-ice/commits/main/en_dicts.atom',
 ];
 
-/**
- * 解析 Atom feed 第一条 <entry> 的 updated/title（纯函数）。
- * 注意：① <feed> 根节点自身也有 <updated>，必须锚定 <entry> 内的；
- *      ② GitHub 的 entry 里 <title> 在 <updated> **之前**，不能假设顺序——
- *         先截取整块 <entry>…</entry> 再在块内分别提取。
- * @param {string} xml
- * @returns {{date: string, title: string}|null}
- */
+// 解析 Atom feed 第一条 <entry> 的 updated/title（纯函数）。
 function parseAtomLatest(xml) {
   const entry = /<entry>([\s\S]*?)<\/entry>/.exec(String(xml == null ? '' : xml));
   if (!entry) return null;
@@ -1035,13 +805,7 @@ function localDictMtime() {
   return latest || null;
 }
 
-/**
- * GET /api/rime/upstream → 上游词库更新检测（代理优先）。
- * 判定逻辑：本地词库文件（主 dict + cn_dicts/ + en_dicts/）的最大 mtime 对比上游
- * cn_dicts / en_dicts 两个分片目录的最近一次提交时间（取较新者）——mtime 即 plum
- * 上次安装/更新写文件的时间，晚于上游最新提交 ⇒ 已是最新。
- * 直接比较毫秒（宁报「有更新」也不漏报：同日早于提交的边界会提示再更新一次，无害）。
- */
+// GET /api/rime/upstream → 上游词库更新检测。
 async function queryUpstream() {
   const localVersion = parseDictVersion(readTextSafe(paths.RIME_MAIN_DICT));
   const localSyncedAt = localDictMtime();
@@ -1069,12 +833,7 @@ async function queryUpstream() {
   };
 }
 
-/**
- * 拉取万象模型在上游的 size 与上传时间（两级兜底）。
- * ① GitHub API：一次就能拿到 size + updated_at，信息最全；api.github.com 走代理实测可达。
- * ② HEAD 资产 URL：API 被限流（未认证 60 次/小时）或解析失败时用，只能拿到 content-length。
- * @returns {Promise<{size:number|null, updatedAt:string|null, error:string|null}>}
- */
+// 拉取万象模型在上游的 size 与上传时间（两级兜底）。
 async function fetchGrammarRemote() {
   try {
     const res = await exec.run('curl',
@@ -1100,15 +859,7 @@ async function fetchGrammarRemote() {
   return { size: null, updatedAt: null, error: '上游版本信息拉取失败（API 与文件头均不可达）' };
 }
 
-/**
- * GET /api/rime/grammar-upstream → 万象模型是否有新版本（代理优先）。
- *
- * 判等只看**文件大小**：`.gram` 是二进制模型，上游每次重打包大小都会变（实测
- * 419,910,700 B @2026-09-16 → 390,786,092 B @2026-11-18）；大小相同基本就是同一份。
- * 为什么不比时间：本地 mtime 只是「下载完成的时刻」，换代理重下同一份会让它变新，
- * 反而把「确实有新版」掩盖掉；上游 updated_at 也可能只是资产元数据被触摸。
- * 时间字段保留给界面展示（让用户知道上游多久没更新了），不参与判定。
- */
+// GET /api/rime/grammar-upstream → 万象模型是否有新版本。
 async function queryGrammarUpstream() {
   let localSize = null;
   let localMtime = null;
@@ -1133,13 +884,6 @@ async function queryGrammarUpstream() {
   };
 }
 
-/**
- * Rime 环境快照（2026-11-30 从已删除的 lib/env.js 并入：那份快照只剩 Rime 一段还有消费方）。
- * 只做 fs.exists + 解析 squirrel.yaml，不跑子进程，所以也不需要缓存。
- * @returns {{status:'ok'|'warn', dirExists:boolean, dir:string, plumExists:boolean, plumDir:string,
- *            mainSchemaExists:boolean, squirrelDeployable:boolean, squirrelPath:string,
- *            currentSkin:string|null, currentLayout:string|null, currentOrientation:string|null}}
- */
 export function statusSnapshot() {
   const dirExists = paths.exists(paths.RIME_DIR);
   const plumExists = paths.exists(paths.PLUM_DIR);
@@ -1164,10 +908,7 @@ export function statusSnapshot() {
   };
 }
 
-/**
- * 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 8 方案 + 4 布局 + 皮肤来源。
- * 注：REST 表中 `/api/rime/status` 直接取 statusSnapshot()；本查询为模块扩展点。
- */
+// 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 8 方案 + 4 布局 + 皮肤来源。
 async function queryAppearance() {
   return {
     status: statusSnapshot(),
@@ -1184,7 +925,6 @@ export default {
   id: 'rime',
   actions,
   queries: {
-    // 供 server.js 的 /api/rime/status 直接取（原先读的是已删除的 env.snapshot().rime）
     status: async () => statusSnapshot(),
     skins: querySkins,
     appearance: queryAppearance,

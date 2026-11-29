@@ -1,20 +1,4 @@
-/**
- * MacKit · 系统初始化（后端模块）
- *
- * 只做两件事：
- *   - Git 全局配置：白名单键、只应用变更项、代理类值先脱敏再进日志
- *   - GitHub Token：只写钥匙串，绝不落盘、绝不进日志
- *
- * 已移除（2026-11-30，均因本机出网改由系统层 TUN 分流）：
- *   - ① 代理别名：往 `~/.zshrc` 写 `export http_proxy=http://127.0.0.1:<端口>` 在 TUN 下是多加
- *     一跳；端口对不上（写死 7897，实际代理在 1082）时终端还会直接断网。本应用不再改动用户的
- *     shell 配置文件。
- *   - ④ 代理端口：端口不再被任何代码读取（`brew` / `git` / `curl` 一律以无代理变量启动）。
- *
- * 约束（沿用）：
- *   - 源码不得出现任何个人信息字面量；建议值一律运行时生成
- *   - Token 只写钥匙串，绝不落盘、绝不进日志
- */
+// MacKit · 系统初始化（后端模块）
 
 import os from 'node:os';
 import * as exec from './exec.js';
@@ -25,12 +9,7 @@ const { ERR, AppError } = exec;
 /** 允许写入的 Git 全局配置键（白名单，防止任意键注入；唯一事实源见 lib/git.js） */
 const GIT_KEYS = git.GIT_KEYS;
 
-/**
- * 日志用的 URL 脱敏：`http://user:pass@host:8080` → `http://***@host:8080`。
- * 非 URL（或本就不含 userinfo）原样返回；解析失败时整体隐去，绝不冒明文泄漏的风险。
- * @param {unknown} v
- * @returns {string}
- */
+// 日志用的 URL 脱敏：`http://user:pass@host:8080` → `http://***@host:8080`。
 function maskUrlCredentials(v) {
   const s = String(v == null ? '' : v);
   if (!s.includes('@')) return s;
@@ -43,11 +22,7 @@ function maskUrlCredentials(v) {
   } catch { return '<含凭据的值，已隐去>'; }
 }
 
-/**
- * 生成首次运行的占位建议值：一律不含任何姓氏/邮箱/GitHub ID 字面量。
- * ★ 不再给 `http.proxy` / `https.proxy` 建议值：这两个键仍可由用户手动填，但在 TUN 下
- *   通常应当留空（多设一层代理反而会让流量绕远或直接失败）。
- */
+// 生成首次运行的占位建议值：一律不含任何姓氏/邮箱/GitHub ID 字面量。
 function suggestions() {
   let userName = '';
   try { userName = os.userInfo().username || ''; } catch { userName = ''; }
@@ -72,7 +47,7 @@ function normalizeChanges(params) {
   return out.filter((c) => GIT_KEYS.includes(c.key));
 }
 
-// ------------------------------ 只读查询 ------------------------------
+// 只读查询
 async function queryState() {
   const gitInfo = {
     installed: false, // 由下方 dirExistsIsGit() 覆盖
@@ -118,7 +93,7 @@ async function dirExistsIsGit() {
   return res.code === 0;
 }
 
-// ------------------------------ 动作定义 ------------------------------
+// 动作定义
 const actions = {
   /** 应用 Git 全局配置变更（只应用发生变化的项） */
   apply_git_config: {
@@ -140,10 +115,6 @@ const actions = {
             ctx.log('info', `跳过未变更项：${key}`);
             continue;
           }
-          // ★ 代理地址里可能带账号密码（`http://user:pass@proxy:8080`）。此前三元表达式刻意把
-          //   proxy 类键排除在 JSON.stringify 之外，反而**按明文**打印 —— 于是凭据进了
-          //   ~/.mackit/logs/*.log（同时 params.changes 也会落进 history，见 store.REDACTED_PARAM_KEYS）。
-          //   统一走脱敏后再打印。
           const shown = key.includes('proxy') ? maskUrlCredentials(value) : JSON.stringify(value);
           ctx.log('info', `git config --global ${key} ${shown}`);
           const res = await git.run(['config', '--global', key, value]);

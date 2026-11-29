@@ -1,22 +1,4 @@
-/**
- * MacKit · 备份中心（视图）
- *
- * 本页只保留「☁ WebDAV 备份」区块（备份 / 查看记录 / 配置 WEBDAV）；手动导出 / 导入
- * 与自动备份均已移除，因此本页是配置迁移的唯一入口。
- *
- * 相关接口（实现见 views/backups-webdav.js）：
- *   - GET  /api/webdav/config            → 脱敏配置（永不回显密码）
- *   - PUT  /api/webdav/config            → 保存配置 + 自动探测
- *   - GET  /api/webdav/backups           → 远程备份记录列表
- *   - POST /api/tasks  module=backup     action=webdav_backup|webdav_restore|webdav_delete
- *
- * 备份内容：镜像源 · Git 全局配置 · 钥匙串 GitHub 凭据（明文 Token）· Rime 用户词典与配置
- *           · Rime 全部 *.custom.yaml + 已装 .gram 清单。
- * 词库 / 万象模型等大文件不打包，恢复后按需重新下载。
- *
- * 契约（对齐 web/app.js 顶部说明）：默认导出 { id, title, mount(root, ctx) }。
- * 侧边栏图标由 app.js 的 NAV 统一提供，视图不再自带。
- */
+// MacKit · 备份中心（视图）
 
 // WebDAV 备份区块 + 弹窗：非路由子模块（必须落在 web/ 下，由本文件相对引入；
 // 切勿把它加进 app.js 的 VIEW_MODULES，否则会多出一个空白路由页）。

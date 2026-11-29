@@ -1,34 +1,6 @@
-/**
- * MacKit · 备份中心 · WebDAV 备份（非路由模块）
- *
- * ⚠ 本模块**不是** app.js 的路由视图：`VIEW_MODULES` 是显式白名单，切勿把
- *   `backups-webdav` 之类加进去（那会多出一个空白路由页）。它只被
- *   `views/backups.js` 以相对路径 `import './backups-webdav.js'` 引入。
- * ⚠ 必须落在 `web/` 目录下：静态服务根就是 `web/`，放到别处会 404 →
- *   ESM 加载失败 → **整页白屏**。
- *
- * 提供的构建函数：
- *   - buildWebdavSection(ctx)  → 「WebDAV 备份」区块（3 个按钮）DOM 节点
- *   - openRecordsModal(ctx)    → 弹窗 A：远程备份记录（加载态 / 统计行 / 恢复 / 删除）
- *   - openSettingsModal(ctx)   → 弹窗 B：WebDAV 设置（密码显示切换 / 保存 + 自动探测）
- *
- * 契约（脱敏，永不回显密码）：
- *   GET  /api/webdav/config   → { url, username, hasPassword, allowInsecureTLS, configured }
- *   PUT  /api/webdav/config   → { url, username, password?, allowInsecureTLS } → 脱敏对象
- *   GET  /api/webdav/backups  → { configured, count, items:[{ name, url, lastModified, size }] }
- *   POST /api/tasks           → { module:'backup', action:'webdav_backup'|'webdav_restore'|'webdav_delete', params, confirm? }
- *
- * 约束：零依赖 —— 本文件**没有任何 import**（只用 ctx 能力 + 内联 DOM）。
- *       弹窗一律走 ctx.ui.modal / ctx.ui.confirmDialog（同屏单例 + close 幂等），
- *       不新建弹窗体系；异步拉数据回来前先做 isConnected 竞态校验，避免写已卸载的 DOM。
- */
+// MacKit · 备份中心 · WebDAV 备份（非路由模块）
 
-/**
- * 构建「WebDAV 备份」区块（与页面其它卡同一视觉体系）。
- * 布局：说明行 + [备份] [查看记录] … [配置 WEBDAV]。
- * @param {object} ctx 视图上下文（el / ui / api / runTask / fmtRel / fmtDateTime / …）
- * @returns {HTMLElement}
- */
+// 构建「WebDAV 备份」区块（与页面其它卡同一视觉体系）。
 export function buildWebdavSection(ctx) {
   const { el, ui } = ctx;
 
@@ -49,12 +21,7 @@ export function buildWebdavSection(ctx) {
   ]));
 }
 
-/**
- * 立即备份：直接跑 `webdav_backup`（新增文件、不覆盖本机任何东西，故无需二次确认）。
- * 走既有任务流（SSE 实时日志 + 可取消），完成后给 toast。
- * @param {object} ctx
- * @param {HTMLButtonElement} btn 点击的按钮（用于忙碌态）
- */
+// 立即备份：直接跑 `webdav_backup`（新增文件、不覆盖本机任何东西，故无需二次确认）。
 async function runBackup(ctx, btn) {
   const idle = btn.textContent;
   btn.disabled = true;
@@ -73,10 +40,7 @@ async function runBackup(ctx, btn) {
   }
 }
 
-/**
- * 弹窗 A：WebDAV 备份记录。
- * @param {object} ctx
- */
+// 弹窗 A：WebDAV 备份记录。
 function openRecordsModal(ctx) {
   const { el, ui, api } = ctx;
 
@@ -174,11 +138,7 @@ function openRecordsModal(ctx) {
     ]);
   }
 
-  /**
-   * 恢复：危险确认 → 任务流。
-   * 注：ui.confirmDialog 会顶掉当前记录弹窗（同屏单例）——取消即保持关闭、无副作用；
-   * 任务结束后（ok / fail / cancelled 任一）统一重开记录弹窗刷新列表，保证两种操作行为一致。
-   */
+  // 恢复：危险确认 → 任务流。
   async function doRestore(it) {
     const ok = await ui.confirmDialog({
       title: '从 WebDAV 恢复备份',
@@ -230,10 +190,7 @@ function openRecordsModal(ctx) {
   load();
 }
 
-/**
- * 弹窗 B：WebDAV 设置。
- * @param {object} ctx
- */
+// 弹窗 B：WebDAV 设置。
 function openSettingsModal(ctx) {
   const { el, ui, api } = ctx;
 

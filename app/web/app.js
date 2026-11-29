@@ -1,34 +1,16 @@
-/**
- * MacKit · 前端外壳（无框架）
- *
- *   - 单页 + 哈希路由（#/sysinit|#/rime|#/unseal|#/libretv|#/backups）
- *   - 顶栏有一颗版本胶囊：MacKit 自更新（原「总览」页的卡片，2026-11-30 搬上来）
- *   - 视图注册表：每个 web/views/*.js 默认导出 { id, title, mount(root, ctx), unmount?() }
- *     （侧边栏图标由本文件 NAV 提供，视图不自带 icon）
- *   - 状态单一来源在后端：本文件只做订阅/渲染，不推断任务状态
- *   - API 客户端（统一错误对象）+ SSE 客户端（按 seq 去重、Last-Event-ID 补齐）
- *   - 共享组件：toast / modal / confirmDialog / diff / dataTable / 状态灯 / 空态 / 卡片 / kv
- *   - 零外部资源：图标全部内联 SVG，字体/配色走 style.css 的 CSS 变量
- *
- * ★ 视图扩展方式（加一行即可）：
- *   1) VIEW_MODULES 已预置 7 个 id → 动态 import()（缺失的视图会被安全跳过并提示"开发中"）；
- *      继续新增视图：在 VIEW_MODULES 与 NAV 各加一行即可。
- *   2) 视图通过 ctx 使用外壳能力，契约见下方 makeCtx（只暴露视图实际需要的成员）。
- */
+// MacKit · 前端外壳（无框架）
 
 import { fmtRel } from './reltime.js';
 // 模块清单（前后端共用一份；后端也 import 它决定加载哪些模块）
 import { MODULES, NAV_MODULES } from './modules.js';
 
-// ============================== 常量 ==============================
+// 常量
 const DEFAULT_PORT = 18080;
 const HEALTH_POLL_MS = 15_000;
 const TOAST_MS = 4200;
 
 /** 内联 SVG 图标（零外链）。 */
 const ICON = {
-  home: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
-  beer: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h9v11a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z"/><path d="M15 10h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-2"/><path d="M6 8V6a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v2"/></svg>',
   gear: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15H2.8a2 2 0 1 1 0-4H3a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.1V4a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20.9 11h.1a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4.9z"/></svg>',
   ime: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h1M11 9h1M15 9h2"/><path d="M7 13h10"/></svg>',
   lock: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
@@ -37,12 +19,7 @@ const ICON = {
   film: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="M7 4.5v15M17 4.5v15"/><path d="M2.5 9.5h4.5M2.5 14.5h4.5M17 9.5h4.5M17 14.5h4.5"/></svg>',
 };
 
-/**
- * 侧边栏导航 / 视图注册表 —— **都由模块清单派生**（`web/modules.js`，前后端共用）。
- *
- * 为什么不再手写两份：此前「加一个模块」要在 `NAV`、`VIEW_MODULES`、后端 `MODULE_FILES`
- * 三处各改一次，漏一处就出现「有入口但服务端不认」。现在清单里加一条即可（视图文件仍要自己写）。
- */
+// 侧边栏导航 / 视图注册表 —— **都由模块清单派生**（`web/modules.js`，前后端共用）。
 /** 前端侧的路由 id：缺省 = 后端 id，只有备份中心不同（见清单注释）。 */
 const viewIdOf = (m) => m.viewId || m.id;
 const NAV = NAV_MODULES.map((m) => ({ id: viewIdOf(m), title: m.title, icon: m.icon ? ICON[m.icon] : null }));
@@ -52,7 +29,7 @@ const VIEW_MODULES = Object.fromEntries(
   MODULES.filter((m) => m.view).map((m) => [viewIdOf(m), () => import(m.view)]),
 );
 
-// ============================== DOM 引用 ==============================
+// DOM 引用
 const $ = (id) => document.getElementById(id);
 const dom = {
   nav: $('nav'), main: $('main'),
@@ -67,14 +44,14 @@ const dom = {
   toastHost: $('toastHost'), modalHost: $('modalHost'),
 };
 
-// ============================== 全局状态（仅缓存，非事实源） ==============================
+// 全局状态（仅缓存，非事实源）
 const state = {
   task: null,
   running: false, currentTaskId: null, history: [],
   view: null, viewInstance: null,
 };
 
-// ============================== 事件总线 ==============================
+// 事件总线
 const bus = new Map();
 function on(event, handler) {
   if (!bus.has(event)) bus.set(event, new Set());
@@ -86,13 +63,7 @@ function emit(event, ...args) {
   if (s) for (const fn of Array.from(s)) { try { fn(...args); } catch (e) { console.error(e); } }
 }
 
-// ============================== 元素工具 ==============================
-/**
- * 极简 DOM 构造器。
- * @param {string} tag
- * @param {Object} [props] class/text/html/on:{ev:fn}/dataset 等，或直接作为 DOM 属性
- * @param {Array|Node|string} [children]
- */
+// 元素工具
 function el(tag, props = {}, children = []) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -125,13 +96,7 @@ function fmtSize(bytes) {
   return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-// ============================== API 客户端 ==============================
-/**
- * 统一请求：成功返回 data；失败抛 ErrObj { code, message, detail? }。
- * @param {'GET'|'POST'|'PUT'} method
- * @param {string} path
- * @param {Object} [body]
- */
+// API 客户端
 async function api(method, path, body) {
   const opt = { method, headers: {} };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
@@ -144,7 +109,7 @@ async function api(method, path, body) {
   return json.data;
 }
 
-// ============================== 共享组件 ==============================
+// 共享组件
 function toast(level, text) {
   const lvl = ['ok', 'warn', 'err'].includes(level) ? level : 'info';
   const node = el('div', { class: `toast toast--${lvl}`, text });
@@ -154,7 +119,6 @@ function toast(level, text) {
 
 /** 共享剪贴板：空文本给出可见反馈（否则按钮「点了没反应」）；成功 toast('ok', okMsg)。 */
 async function copyText(text, okMsg = '已复制') {
-  // ★ 空文本也要有反馈（2026-09-25 修）：本项目硬性要求所有按钮有可见反馈，
   //   而「复制路径」在无任务 / 无失败项时拿到的就是空串，静默 return 会被当成按钮坏了。
   if (!text) { toast('warn', '没有可复制的内容'); return; }
   try { await navigator.clipboard.writeText(text); toast('ok', okMsg); }
@@ -164,10 +128,7 @@ async function copyText(text, okMsg = '已复制') {
 /** 端口字符串校验：纯数字且 1–65535。 */
 const portOk = (v) => /^[0-9]+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
 
-/**
- * 当前打开的弹窗关闭器。同屏只允许一个弹窗：
- * 叠加打开时若不结算旧的，会遗留一个 document keydown 监听 + 一个永不 resolve 的 Promise。
- */
+// 当前打开的弹窗关闭器。同屏只允许一个弹窗：
 let activeModalClose = null;
 
 /** 通用弹窗；actions 为 [{label, kind?, onClick?(close)}]。 */
@@ -251,42 +212,15 @@ function emptyState({ icon = '·', title, text, actions = [] }) {
 /** 值 → 可直接放进节点的内容：节点原样返回，null/undefined 显示破折号，其余转字符串。 */
 const asText = (v) => (v === null || v === undefined ? '—' : v.nodeType ? v : String(v));
 
-const kv = (k, v) => el('div', { class: 'kv' }, [el('span', { class: 'kv__k', text: k }), el('span', { class: 'kv__v' }, [asText(v)])]);
-
-/**
- * 紧凑信息块：小标签在上、值在下（**不要**再用 .kv 铺状态行，理由见 style.css 的 .stat-grid 注释）。
- * @param {string} label
- * @param {Node|string|number} value
- */
+// 紧凑信息块：小标签在上、值在下（**不要**再用 .kv 铺状态行，理由见 style.css 的 .stat-grid 注释）。
 const stat = (label, value) => el('div', {}, [
   el('div', { class: 'stat__k', text: label }),
   el('div', { class: 'stat__v' }, [asText(value)]),
 ]);
-/**
- * 信息块网格：一行 3~6 个，列宽自适应（窄卡片自然落到 2 列）。
- * @param {Array<[string, Node|string|number]>} items
- * @param {{min?:number, max?:number}} [opts] min 单元格最小宽度（默认 140），max 单元格最大宽度
- *   （只有两三条信息时给个上限，否则两条各占半屏，又变回「隔着一整个屏幕」）
- */
-function statGrid(items, opts = {}) {
-  const node = el('div', { class: 'stat-grid' }, (items || []).map(([k, v]) => stat(k, v)));
-  if (opts.min) node.style.setProperty('--stat-min', `${opts.min}px`);
-  if (opts.max) node.style.setProperty('--stat-max', `${opts.max}px`);
-  return node;
-}
-/**
- * 次要信息（路径 / 日志 / 命令）：12px 灰字单行一条，标签定宽。
- * @param {Array<[string, Node|string]>} items
- */
-const detailLines = (items) => el('div', { class: 'detail-lines' }, (items || []).map(([k, v]) => el('div', { class: 'detail-line' }, [
-  el('span', { class: 'detail-line__k', text: k }),
-  el('span', { class: 'mono' }, [asText(v)]),
-])));
+// 信息块网格：一行 3~6 个，列宽自适应（窄卡片自然落到 2 列）。
+// 次要信息（路径 / 日志 / 命令）：12px 灰字单行一条，标签定宽。
 
-// ============================== 网络 ==============================
-// 2026-11-30：顶部「通道」下拉与整套代理 / 直连策略已移除 —— 本机出网由 Shadowrocket 的
-// TUN（增强模式）在内核层分流，后端 exec 层也统一摘掉了宿主代理变量（exec.stripProxyEnv）。
-// MacKit 不再有任何「走哪条通道」的开关。
+// 网络
 
 function card(title, content, { light = null, extra = null } = {}) {
   const head = el('div', { class: 'card__head' }, [el('div', { class: 'card__title' }, [light ? statusLight(light) : null, title])]);
@@ -294,63 +228,13 @@ function card(title, content, { light = null, extra = null } = {}) {
   return el('div', { class: 'card' }, [head, content]);
 }
 
-/**
- * 通用表格（搜索 + 多选 + 全选 + 空态）。
- * columns: [{key, label, render?(row)}]；rowKey?(row,i)；selectable；searchable；emptyText。
- * 返回 { el, getSelectedRows() }。setRows 只供内部初始化使用，不对外暴露
- * （对外暴露的 getSelected / setRows 全仓无调用方，已移除）。
- */
-function dataTable(cfg) {
-  const { columns = [], rows = [], rowKey = (r, i) => String(i), selectable = false, searchable = false, searchPlaceholder = '搜索…', emptyText = '无数据' } = cfg;
-  const selected = new Set();
-  let items = [];
-  const filter = { q: '' };
-  const tbody = el('tbody');
-  const headCb = selectable ? el('input', { type: 'checkbox', title: '全选' }) : null;
-  const table = el('table', { class: 'table' }, [
-    el('thead', {}, [el('tr', {}, [selectable ? el('th', { style: 'width:36px' }, [headCb]) : null, ...columns.map((c) => el('th', { text: c.label }))])]),
-    tbody,
-  ]);
-  const countEl = el('span', { class: 'muted nowrap' });
-  const toolbar = el('div', { class: 'toolbar' }, [
-    searchable ? el('input', { type: 'search', placeholder: searchPlaceholder, style: 'max-width:220px', on: { input: (e) => { filter.q = e.target.value.trim().toLowerCase(); render(); } } }) : null,
-    el('span', { class: 'grow' }), countEl,
-  ]);
-  const visible = () => (filter.q ? items.filter((it) => columns.map((c) => it.row[c.key]).join(' ').toLowerCase().includes(filter.q)) : items);
-  const getSelectedRows = () => items.filter((it) => selected.has(it.key)).map((it) => it.row);
-  function syncHead() { if (!headCb) return; const v = visible(); headCb.checked = v.length > 0 && v.every((it) => selected.has(it.key)); headCb.disabled = v.length === 0; }
-  function render() {
-    const vis = visible();
-    tbody.innerHTML = '';
-    if (vis.length === 0) tbody.append(el('tr', {}, [el('td', { colspan: String(columns.length + (selectable ? 1 : 0)), class: 'muted', text: emptyText })]));
-    for (const it of vis) {
-      const tr = el('tr');
-      if (selectable) tr.append(el('td', {}, [el('input', { type: 'checkbox', checked: selected.has(it.key), on: { change: (e) => { if (e.target.checked) selected.add(it.key); else selected.delete(it.key); syncHead(); } } })]));
-      for (const c of columns) {
-        const v = c.render ? c.render(it.row) : String(it.row[c.key] == null ? '' : it.row[c.key]);
-        tr.append(el('td', {}, [v && v.nodeType ? v : String(v)]));
-      }
-      tbody.append(tr);
-    }
-    syncHead();
-    countEl.textContent = selectable ? `已选 ${selected.size} · 显示 ${vis.length} 项` : `共 ${vis.length}`;
-  }
-  function setRows(r) { items = (r || []).map((row, i) => ({ row, key: String(rowKey(row, i)) })); selected.clear(); render(); }
-  if (headCb) headCb.addEventListener('change', (e) => { for (const it of visible()) { if (e.target.checked) selected.add(it.key); else selected.delete(it.key); } render(); });
-  setRows(rows);
-  return { el: el('div', {}, [toolbar, el('div', { class: 'table__scroll' }, [table])]), getSelectedRows };
-}
-
-// ============================== 日志抽屉 ==============================
+// 通用表格（搜索 + 多选 + 全选 + 空态）。
+// 日志抽屉
 const logSeen = new Set();
 let logOrder = [];
 // 前端自己的 DOM/数组上限（与后端 runner 的 RING_MAX 同为 2000，但两者是独立的上限：
 // 后端管内存缓冲，这里管浏览器侧 —— 实时日志逐条推送，不设上限会把数组与 DOM 节点堆爆）。
 const LOG_MAX = 2000;
-/**
- * 空态占位。★ 只在 JS 里渲染一份：原先 index.html 写死了这个 <li id="logEmpty">，
- * 而 clearLogs() 直接清空 innerHTML 把它一并删掉且不再补回 —— 清一次屏，空态文案就永久消失。
- */
 function showLogEmpty() {
   dom.logList.innerHTML = '';
   dom.logList.append(el('li', { class: 'loglist__empty', text: '暂无日志 · 任务开始后日志会实时显示在这里' }));
@@ -395,15 +279,10 @@ async function openLogFile() {
   });
 }
 
-// ============================== 任务订阅（SSE） ==============================
+// 任务订阅（SSE）
 /** SSE 自动重连次数上限：超过则改用一次性查询兜底（防止永久重连 + attach 的 Promise 悬空）。 */
 const SSE_MAX_RETRY = 5;
-/**
- * 订阅（或恢复订阅）一个任务的日志流。
- * @param {string} taskId
- * @param {{onDone?:Function}} [opts]
- * @returns {Promise<any>} 终态 task
- */
+// 订阅（或恢复订阅）一个任务的日志流。
 function attach(taskId, opts = {}) {
   return new Promise((resolve) => {
     state.currentTaskId = taskId;
@@ -433,7 +312,6 @@ function attach(taskId, opts = {}) {
         emit('task', msg.task); emit('done', msg.task); setLogTaskLabel(taskLabel(msg.task));
         refreshHistory();
         // 任务一结束立刻体检（force）：后端代码若已换新，「重启」横幅要马上出现 ——
-        // SSE 正常路径此前漏了这手（只有断流兜底路径有），于是横幅要拖到下一个 15s 轮询。
         pollHealth({ force: true });
         if (opts.onDone) { try { opts.onDone(msg.task); } catch (e) { console.error(e); } }
         finish(msg.task);
@@ -449,12 +327,6 @@ function attach(taskId, opts = {}) {
       retries = 0;
       pollHealth(); // 顺带把顶栏从「日志流中断…」恢复成真实服务状态
     };
-    // ★ 兜底：SSE 断了就改为**轮询到终态**（2026-09-25 修）。
-    //   此前只查一次，拿到非终态任务就 finish —— state.running 会永久停在 true，之后
-    //   所有 runTask 都被「有任务正在运行」挡死（只能刷新页面），而调用方还会把仍在运行
-    //   的任务误报成失败（如备份面板弹「备份失败」）；in-flight 守卫避免超限后重复兜底。
-    // ★ 再加**次数上限**（2026-10-08）：后端进程已死这类情形下任务永远是 running，2s 一轮会一直打下去。
-    //   到上限就按「无法确认」收尾并复位运行态（不复位的话后续所有操作都会被「有任务正在运行」挡死）。
     let fallbackRunning = false;
     let fallbackTries = 0;
     const FALLBACK_MAX_TRIES = 450;   // 450 × 2s = 15 分钟
@@ -492,9 +364,6 @@ function attach(taskId, opts = {}) {
         fallbackTimer = setTimeout(fallback, 2000);
         return;
       }
-      // ★ 连兜底查询也失败/查不到：必须复位运行态。否则 state.running 永久停在 true，
-      //   之后每次 runTask 都会被首行的「有任务正在运行」挡掉，用户只能刷新页面。
-      //   （后端 runner 本身有串行队列，前端放行不会造成并发执行。）
       state.running = false;
       state.currentTaskId = null;
       finish(null);
@@ -513,9 +382,6 @@ function attach(taskId, opts = {}) {
 /** 发起任务：POST → attach。confirm=true 满足后端的危险操作校验。 */
 async function runTask(module, action, params = {}, opts = {}) {
   if (state.running) { toast('warn', '有任务正在运行，请等待结束或取消后再试'); return null; }
-  // ★ 先占位再 await（2026-09-25 修）：state.running 原本要等 POST 返回后才置位，
-  //   同一 tick 内连点两次就能提交两个任务（各页面的动作按钮没有本地忙碌态）。
-  //   提交失败时回滚，避免把界面永久卡在「运行中」。
   state.running = true;
   const body = { module, action, params };
   if (opts.confirm === true) body.confirm = true;
@@ -533,7 +399,7 @@ async function runTask(module, action, params = {}, opts = {}) {
 const isTerminal = (s) => s === 'ok' || s === 'fail' || s === 'cancelled';
 const taskLabel = (t) => t ? `${t.title} · ${{ pending: '排队中', running: '运行中', ok: '已完成', fail: '失败', cancelled: '已取消' }[t.status] || t.status}` : '暂无任务';
 
-// ============================== 历史 ==============================
+// 历史
 async function refreshHistory() {
   try { state.history = await api('GET', '/api/history'); } catch { state.history = []; }
   renderHistory();
@@ -588,7 +454,7 @@ async function showHistory(h) {
   } catch (err) { toast('err', err.message || '读取日志失败'); }
 }
 
-// ============================== 服务状态 ==============================
+// 服务状态
 // 「服务已关闭」遮罩期间的快速探测定时器（常规轮询 15s，对「刚被重新拉起」来说太慢）
 let veilPollTimer = null;
 
@@ -601,16 +467,11 @@ let lastHealth = null;
 /** 上一次体检时服务是否可达（用于识别「服务刚被重启过」→ 页面该重载了）。 */
 let serviceReachable = true;
 
-/**
- * 体检一次：刷新顶栏服务状态 + 「代码已换新」横幅。
- * @param {{force?: boolean}} [opts] force=1 绕过后端的 3s 检测缓存 —— **任务刚结束时必须带**，
- *   否则可能读到更新前的旧结果，横幅要拖到下一个 15s 轮询才出现（刚点完更新正是最该看见它的时刻）。
- */
+// 体检一次：刷新顶栏服务状态 + 「代码已换新」横幅。
 async function pollHealth(opts = {}) {
   const force = opts && opts.force === true;
   try {
     const d = await api('GET', force ? '/api/health?force=1' : '/api/health');
-    // 上轮不可达、这轮可达 = 服务刚被重启过。**自动重启**（代码换新后空闲时自动发生）不会显示
     // 「重启中」遮罩，所以这里补一手：前端资源比本页面新就重载，否则页面会一直跑旧 JS。
     const recovered = !serviceReachable;
     serviceReachable = true;
@@ -621,9 +482,6 @@ async function pollHealth(opts = {}) {
     }
     syncHealthBanners();
     // 服务回来了，页面却还停在「服务已关闭」遮罩上 —— 说明用户点了关闭服务后，
-    // 又从启动台/Dock 把 MacKit 打开了，而浏览器复用的就是这个旧标签页（启动器会优先
-    // 聚焦已打开同一地址的标签）。页面自己不会醒，这里推一把重载回正常界面。
-    // 地址栏里的 hash 会保留，视图不丢。
     if (!dom.shutdownVeil.hidden) { location.reload(); return; }
     if (d.port && d.port !== DEFAULT_PORT) setService('warn', `服务运行中 · 127.0.0.1:${d.port}（${DEFAULT_PORT} 被占用，已顺延）`);
     else setService('ok', `服务运行中 · 127.0.0.1:${d.port || DEFAULT_PORT}`);
@@ -633,20 +491,7 @@ async function pollHealth(opts = {}) {
   }
 }
 
-// ============================== 「代码已换新」横幅 ==============================
-/**
- * 「更新 MacKit」只改磁盘上的文件，于是有两种「看起来更新了、其实没生效」：
- *   ① 后端：常驻服务的内存模块不会重新加载 → 需要重启服务；
- *   ② 前端：已打开的页面里跑的还是加载那一刻的 JS → 需要刷新页面。
- * 界面自己看不出这两点，所以我们用 /api/health 的两个时间戳判断后挂横幅。
- *
- * ★ 两条提示**合并为一条、只给一个按钮**（2026-09-30 改）：
- *   一次 `git pull` 几乎总是同时改前后端，原先会并排挂出「立即重启」与「刷新页面」两个按钮，
- *   用户得自己判断先点哪个（点错了还不一定有用）。而事实是：**重启这条路径本来就会自动刷新
- *   页面** —— restartService → showVeil → 遮罩期间 pollHealth 每 2s 探测，服务一回来就
- *   `location.reload()`。所以后端过期时只需「立即重启」一个按钮，前端过期顺带在副标题里说明；
- *   只有前端过期（后端没变，例如刚更新完、页面还没刷）时才单独给「刷新页面」。
- */
+// 「代码已换新」横幅
 const PAGE_LOADED_AT = Date.now(); // 本页面加载时刻（与后端 mtime 同一台机器的时钟）
 /** 判定前端过期的容差：更新与刷新几乎同时发生时，避免误报（同机时钟，3s 足够）。 */
 const FRONTEND_STALE_SKEW_MS = 3000;
@@ -682,7 +527,6 @@ function syncHealthBanners() {
   // 后端过期 → 只给「立即重启」：它会先拉起新服务再退出旧进程，页面随后自动刷新，
   // 前端的新界面也在同一步里生效，不需要用户再点一次「刷新页面」。
   if (backStale) {
-    // ★ 文案跟着「自动重启」走（2026-10-09）：后端检测到代码换新、且空闲时会自己重启，
     //   所以这个按钮是「提前一点」，不是唯一出路；有任务在跑时如实说明它在等。
     setHealthBanner({
       text: state.running
@@ -719,7 +563,7 @@ function showVeil(title, text) {
   if (!veilPollTimer) veilPollTimer = setInterval(pollHealth, 2000);
 }
 
-// ============================== 关闭 / 重启服务 ==============================
+// 关闭 / 重启服务
 async function shutdown() {
   if (state.running && state.task) {
     const ok = await confirmDialog({
@@ -737,10 +581,7 @@ async function shutdown() {
   showVeil('服务已关闭', 'MacKit 后台服务已停止，可以关闭此标签页。');
 }
 
-/**
- * 受控重启：后端会先拉起一个 detached 的新服务进程，再退出旧进程。
- * 前端只需显示遮罩 —— 遮罩期间 pollHealth 每 2s 探测一次，服务回来后自动 reload。
- */
+// 受控重启：后端会先拉起一个 detached 的新服务进程，再退出旧进程。
 async function restartService() {
   const running = state.running && state.task;
   const okd = await confirmDialog({
@@ -756,7 +597,7 @@ async function restartService() {
   showVeil('正在重启 MacKit…', '后台服务正在用最新代码重新启动，页面会自动刷新。若 10 秒后仍未恢复，请重新双击 app/MacKit.command。');
 }
 
-// ============================== 路由 + 视图注册 ==============================
+// 路由 + 视图注册
 function buildNav() {
   dom.nav.innerHTML = '';
   for (const item of NAV) {
@@ -769,8 +610,6 @@ function buildNav() {
 function hashView() {
   const raw = (location.hash || '').replace(/^#\/?/, '').split('/')[0];
   // 必须走 hasOwnProperty：直接 VIEW_MODULES[raw] 会让 #/constructor、#/toString、
-  // #/__proto__ 命中 Object.prototype 上的成员而被当成合法视图 id。
-  // 默认落到侧边栏第一项（原先是写死的 'dashboard'，总览删除后由清单决定）
   const fallback = (NAV_MODULES[0] && NAV_MODULES[0].viewId) || (NAV_MODULES[0] && NAV_MODULES[0].id) || 'sysinit';
   return Object.prototype.hasOwnProperty.call(VIEW_MODULES, raw) ? raw : fallback;
 }
@@ -794,10 +633,6 @@ async function route() {
     dom.main.append(emptyState({ icon: '🚧', title: '该视图尚未实现', text: `views/${id}.js 加载失败或不存在（${err && err.message}）。` }));
     return;
   }
-  // ★ 令牌校验必须在这里也做一次（2026-09-25 修）：上面那次 `await import()` 在首次加载某个
-  //   视图时可能耗时较久，「连点两个导航项 → 旧的那次后完成」会继续走到下面的
-  //   `dom.main.innerHTML = ''`，把新视图已经挂好的 DOM 抹掉 —— 表现为「导航高亮在 A、
-  //   内容却空白 / 错位」。此前只在 mount 之后校验令牌，管不住这一步。
   if (token !== routeToken) return;
   const view = mod && mod.default;
   if (!view || typeof view.mount !== 'function') {
@@ -827,7 +662,7 @@ async function route() {
   state.viewInstance = { unmount: teardown };
 }
 
-// ============================== ctx（视图上下文） ==============================
+// ctx（视图上下文）
 function makeCtx(subs) {
   return {
     api, el, state, navigate: (h) => { location.hash = h; },
@@ -840,20 +675,10 @@ function makeCtx(subs) {
       subs.push(u); return u;
     },
     fmtTime, fmtDateTime, fmtRel, fmtSize,
-    ui: { toast, modal, confirmDialog, diffView, dataTable, statusLight, badge, empty: emptyState, kv, card, stat, statGrid, detailLines, copy: copyText, portOk },
+    ui: { toast, modal, confirmDialog, diffView, statusLight, badge, empty: emptyState, card, stat, copy: copyText, portOk },
   };
 }
-// ============================== 顶栏版本胶囊（自更新） ==============================
-/**
- * 顶栏的版本胶囊：显示当前提交 + 更新入口（原「总览」页的自更新卡片，2026-11-30 搬上来）。
- * 数据源 GET /api/selfupdate/status（后端 30s 防抖；force=1 绕过）。
- *
- * 四种形态：
- *   · 非 git 检出（ZIP 下载）→ 只显示版本，说明无法自动更新
- *   · 检查失败（离线 / 代理不通）→ 「检查更新」，点击重试并绕过防抖
- *   · 有 N 个新提交 → 高亮的「更新（N）」，二次确认后走 selfupdate.update 任务
- *   · 已是最新 → 「已是最新」，点击 = 重新检查
- */
+// 顶栏版本胶囊（自更新）
 async function initUpdateChip(force = false) {
   const box = dom.updChip;
   if (!box) return;
@@ -919,14 +744,10 @@ async function confirmUpdate(behind) {
   initUpdateChip(true).catch(() => { /* 忽略 */ });
 }
 
-// ============================== 启动 ==============================
+// 启动
 async function recoverTasks() {
   try {
     const tasks = await api('GET', '/api/tasks');
-    // ★ 只跟随 default lane 的任务（2026-09-25 修）：模块若声明了自己的 lane（并行任务），
-    //   应由它的模块页自己跟随；把它 attach 进全局，会让整个界面以为「有任务正在运行」，
-    //   brew / rime / 解隔离 / 备份全部点不动，它的日志还会灌进全局日志抽屉。
-    //   当前 6 个模块都不声明 lane，因此这里的判据就是「有没有 running/pending 任务」。
     const running = tasks.find((t) => t.status === 'running' || t.status === 'pending');
     if (running) {
       state.task = running; setLogTaskLabel(taskLabel(running)); openLogDrawer();

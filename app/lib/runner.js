@@ -1,17 +1,4 @@
-/**
- * MacKit · 任务调度层
- *
- *   - 按 lane 分区的串行队列（设计 §5.2）：同一 lane 内串行、不同 lane 间并行。
- *     default lane = 现有 6 个模块（行为不变）；将来某个模块若需要与其它任务并行，可声明自己的 lane。
- *     这样既保住 brew 串行（不抢 index.lock），又让独立通道的任务互不阻塞。
- *   - Step 状态机：pending → running → ok/fail/skip/cancelled
- *   - SSE 广播：单一来源在后端（内存环形缓冲 + 落盘）
- *   - 取消：AbortSignal → exec.js 侧 SIGTERM→等 3s→SIGKILL；未开始步骤置 skip；不回滚
- *   - 单步超时：默认 600s，可由 stepPlan.timeoutMs 覆盖
- *   - 日志环形缓冲 2000 行 + 落盘全量；任务完成写历史
- *
- * 本文件不 import child_process —— 子进程句柄由 exec.js 持有，runner 只通过 signal 取消。
- */
+// MacKit · 任务调度层
 
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
@@ -28,13 +15,7 @@ const TASKS_LIST_KEEP = 10;
 /** @type {Map<string, any>} */
 const records = new Map();
 
-// ------------------------------ lane 分区队列（设计 §5.2） ------------------------------
-// 每个 lane 有各自独立的 queue / running / currentId：**同一 lane 内串行、不同 lane 间并行**。
-//   · default lane = 现有 6 个模块（不传 lane 即落这里，行为 100% 不变）；
-//   · 其它 lane：预留给「需要与 default 并行的模块」（当前无模块使用）。取消只影响自己那一路
-//     —— 由每步的 AbortSignal 保证，见 exec.js 的 LIVE_CHILDREN 说明。
-// brew 抢锁安全：只有 default lane 会跑 brew，且 default lane 内部仍严格串行 ⇒ 任意时刻
-// 至多 1 个 brew 进程，index.lock 不会争用。
+// lane 分区队列（设计 §5.2）
 const DEFAULT_LANE = 'default';
 /** @type {Map<string, {queue:string[], running:boolean, currentId:string|null}>} */
 const LANES = new Map();
@@ -47,7 +28,7 @@ function lane(name) {
   return l;
 }
 
-// ------------------------------ 序号 #N ------------------------------
+// 序号 #N
 // 注意：该编号已不再作为用户可见编号（前端改为展示相对时间），仅作内部排序 / 溯源用。
 let seqCounter = 1;
 (function initSeq() {
@@ -61,7 +42,7 @@ let seqCounter = 1;
 function rand6() { return crypto.randomBytes(4).toString('hex').slice(0, 6); }
 function newTaskId() { return `t_${Date.now()}_${rand6()}`; }
 
-// ------------------------------ 事件广播 ------------------------------
+// 事件广播
 function emit(rec, evt) {
   try { rec.emitter.emit('event', evt); } catch { /* 订阅者异常不影响任务 */ }
 }
@@ -89,13 +70,7 @@ function snapshotTask(task) {
   };
 }
 
-// ------------------------------ 上下文构造 ------------------------------
-/**
- * 构造 steps(params, ctx) 阶段的基础上下文。
- *
- * 此阶段没有「当前步骤」，所以 exec 出口无需绑定信号——直接把 exec 命名空间交出去。
- * （模块自己给子进程传 signal 时也照样生效，取消逻辑在 exec 内部。）
- */
+// 上下文构造
 function makeBaseCtx(rec) {
   return {
     params: rec.task.params,
@@ -106,11 +81,7 @@ function makeBaseCtx(rec) {
   };
 }
 
-/**
- * 构造单步执行上下文。
- * ★ 注入到 ctx.exec 的执行接口会把本步 AbortSignal **默认绑定**，
- *   即使模块调用 exec.run 时忘记传 signal，取消 / 超时依然能终止子进程。
- */
+// 构造单步执行上下文。
 function makeStepCtx(rec, step, stepSignal) {
   const boundExec = {
     ...exec,
@@ -127,12 +98,8 @@ function makeStepCtx(rec, step, stepSignal) {
   };
 }
 
-/**
- * 按步骤终态汇总 `{ ok, fail, skip }`（skip 含 cancelled）——全项目唯一口径。
- * @param {Array<{status:string}>} steps
- * @returns {{ok:number, fail:number, skip:number}}
- */
-export function countSteps(steps) {
+// 按步骤终态汇总 `{ ok, fail, skip }`（skip 含 cancelled）——全项目唯一口径。
+function countSteps(steps) {
   const counts = { ok: 0, fail: 0, skip: 0 };
   for (const s of Array.isArray(steps) ? steps : []) {
     if (s.status === 'ok') counts.ok += 1;
@@ -147,7 +114,7 @@ function doneSteps(steps) {
   return steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length;
 }
 
-// ------------------------------ 提交与队列 ------------------------------
+// 提交与队列
 /** 提交一个任务（按 lane 排队：同 lane 串行、跨 lane 并行），返回任务快照。 */
 export function submit(spec) {
   const { module, action, params = {}, actionDef } = spec;
@@ -236,17 +203,10 @@ async function runTask(rec) {
   }
 
   // 归一化：steps() 是模块自由代码，可能返回 null / 非对象 / 缺字段的条目。
-  // 直接在 map 里读 p.id 一旦抛错，runTask 会 reject → pump 的 catch 吞掉异常、
-  // 而 L.running 永远停在 true ⇒ 该 lane 从此彻底卡死（只能重启进程）。这里兜住。
   plans = plans.filter((p) => p && typeof p === 'object');
   task.steps = plans.map((p, i) => ({
     id: typeof p.id === 'string' && p.id ? p.id : `step_${i}`,
     title: typeof p.title === 'string' && p.title ? p.title : `步骤 ${i + 1}`,
-    // ★ 显式透传可选的 `path`（2026-09-25 修）：unseal 的每一步都带被处理项的完整路径，
-    //   前端靠它显示 / 复制失败项的**真实路径**（此前字段根本不下发，`step.path` 永远
-    //   undefined，界面上「复制路径」复制到的是裸文件名，粘回粘贴框只会报「路径不存在」）。
-    //   只透传这一个已知字段，**刻意不做 `...p` 展开**：plan 里还带着 run 等函数与闭包，
-    //   而快照会经 SSE / 任务历史直达 HTTP 响应。
     path: typeof p.path === 'string' ? p.path : undefined,
     status: 'pending',
     startedAt: null, endedAt: null, exitCode: null, error: null,
@@ -276,10 +236,6 @@ async function runTask(rec) {
     let stepTimedOut = false;
     const onTaskAbort = () => { try { stepCtrl.abort(); } catch { /* ignore */ } };
     signal.addEventListener('abort', onTaskAbort, { once: true });
-    // ★ 硬超时：timer 只 abort 信号是不够的 —— 若 plan.run 内部没有把 signal 透给
-    //   exec.run（或它在非子进程的 await 上挂住），单步会无限期占住 lane。
-    //   这里额外用 Promise.race 让步骤一定在 stepTimeout 内落定为 fail。
-    //   race 输掉的那条 promise 必须自带 catch，否则会变成 unhandledRejection。
     let timer = null;
     let hardTimeoutReject = null;
     const hardTimeout = new Promise((_, reject) => { hardTimeoutReject = reject; });
@@ -322,7 +278,7 @@ async function runTask(rec) {
     if (cancelled) { skipRemaining(rec, i + 1); break; }
   }
 
-  // ---- 汇总 ----
+  // 汇总
   const counts = countSteps(task.steps);
   task.counts = counts;
   task.progress.done = doneSteps(task.steps);
@@ -389,7 +345,7 @@ function pruneMemory() {
   }
 }
 
-// ------------------------------ 查询 ------------------------------
+// 查询
 /** 获取任务快照（内存优先，回落历史）。 */
 export function getTask(taskId) {
   const rec = records.get(taskId);
@@ -444,7 +400,7 @@ export function isFinished(taskId) {
   return !!t && (t.status === 'ok' || t.status === 'fail' || t.status === 'cancelled');
 }
 
-// ------------------------------ 取消 ------------------------------
+// 取消
 /** 请求取消任务；返回是否受理。 */
 export function cancel(taskId) {
   const rec = records.get(taskId);
@@ -467,10 +423,7 @@ export function cancel(taskId) {
 /** 是否有**任一** lane 正在执行任务（waitForIdle 依赖它）。 */
 export function isBusy() { return [...LANES.values()].some((l) => l.running); }
 
-/**
- * 当前运行任务 id（default lane）。
- * ★ 保持向后兼容：原语义即「全局唯一运行任务 id」，现在等价于 default lane 的当前任务。
- */
+// 当前运行任务 id（default lane）。
 export function currentTaskId() { return lane(DEFAULT_LANE).currentId; }
 
 /** 所有 lane 的当前运行任务 id（不含空槽），供 gracefulShutdown 逐任务取消。 */
@@ -478,13 +431,5 @@ export function activeTaskIds() {
   return [...LANES.values()].map((l) => l.currentId).filter((id) => typeof id === 'string' && id.length > 0);
 }
 
-/**
- * 立即整组强杀当前所有存活子进程（SIGKILL，不等宽限期）。
- *
- * 只供 `server.js` 的 `gracefulShutdown` 在「等任务结束」超时后调用：正常取消走
- * `cancel()` 的 SIGTERM → 3s → SIGKILL；而进程即将退出时，exec 内部那个兜底定时器
- * 会被 `process.exit` 直接丢弃，忽略 SIGTERM 的子进程就会变成孤儿。退出前补这一刀。
- *
- * @returns {number} 实际尝试发信号的子进程数
- */
+// 立即整组强杀当前所有存活子进程（SIGKILL，不等宽限期）。
 export function forceKill() { return exec.killAllNow('SIGKILL'); }

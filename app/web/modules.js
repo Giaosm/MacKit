@@ -1,27 +1,4 @@
-/**
- * MacKit · 模块清单（**前后端唯一事实源**）
- *
- * 为什么放在 web/ 下：静态服务器只把 `web/` 暴露给浏览器，所以浏览器能 import 的文件必须在
- * 这一层；而后端（node）用相对路径 import 任何位置都没有限制 —— 于是这一个文件就能同时被
- * 两边的代码读到。放在别处就必须复制一份，等于把"两处手工同步"这个老问题再引回来。
- *
- * 它取代了此前**三处手工登记**（少登记一处就是"设置了却不生效"或"页面空白"）：
- *   · 后端加载哪些模块   → server.js 的 MODULE_FILES
- *   · 侧边栏有哪些入口   → app.js 的 NAV
- *   · 前端按 id 动态导入  → app.js 的 VIEW_MODULES
- *
- * 字段：
- *   id       模块 id —— **后端注册表键**（`registry.get(id)`），
- *            也是前端 `runTask(module, …)` 里要填的那个名字
- *   viewId   前端路由 / 视图 id（缺省 = id）。只有「备份中心」不同：后端叫 backup、前端叫 backups
- *            （历史原因：后端文件是 lib/backup.js，而前端路由是 #/backups）。刻意保留两者，
- *            避免改动既有的哈希链接与后端契约。
- *   title    侧边栏与标题用的名字
- *   icon     app.js 里 ICON 表的键（没有图标就不渲染）
- *   view     前端视图文件（相对 app.js 的路径）；null = 没有独立页面
- *   backend  后端模块文件（相对 app/lib/）；null = 纯前端页面
- *   nav      是否出现在侧边栏（默认 true）
- */
+// MacKit · 模块清单（**前后端唯一事实源**）
 export const MODULES = Object.freeze([
   {
     id: 'sysinit',

@@ -9,9 +9,8 @@
 #
 #  边界（重要）：
 #    - **不删程序目录**：那是你自己克隆下来的文件夹，不属于「安装」的产物。
-#    - **不删** ~/.brewgo_config（代理端口 / 镜像源，与旧脚本共用）、
-#      shell 配置里的别名与 brew shellenv、钥匙串里的 GitHub 凭据
-#      —— 这些是功能写入的，不是安装产物，脚本末尾会列出让你自行决定。
+#    - **不删** 钥匙串里的 GitHub 凭据 —— 那是功能写入的，不是安装产物，
+#      脚本末尾会列出让你自行决定。
 #    - 删外壳前先验明正身（CFBundleIdentifier + repo-path 双重校验），
 #      避免同名 app 被误删。
 #
@@ -168,9 +167,7 @@ echo "✅ 卸载完成"
 echo ""
 echo "   还留在系统里的东西（都是功能写入的，不是安装产物，按需自行处理）："
 echo "   · 程序目录本身 —— 你克隆下来的文件夹，直接删即可"
-echo "   · shell 配置里的 brew shellenv（~/.zprofile / ~/.bash_profile）"
 echo "   · 钥匙串里的 GitHub 凭据（钥匙串访问 → 搜 github.com）"
-echo "   · ~/.brewgo_config（镜像源，与旧脚本共用）"
 echo ""
 echo "   如果之前把 MacKit.app 拖进过 Dock，图标会失效，右键「从程序坞中移除」即可。"
 echo "   想装回来：双击仓库里的 install.command。"

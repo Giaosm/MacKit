@@ -1,18 +1,4 @@
-/**
- * MacKit · 系统初始化（视图）
- *
- * 语义移植自原 `shell/proxy.sh`（参考脚本已于 2026-09-16 从仓库移除）。
- *
- * 设计要点：
- *   - 单一数据源：GET /api/sysinit/state（shell / alias / git / gitForm / tokenExists）
- *   - Git 全局配置：默认值取自 state.gitForm（后端生成，前端不写死任何个人信息）；只提交变更项。
- *   - GitHub 凭据：Token 输入 type=password，提交后立即清空；绝不回显 / 不写浏览器本地存储 / 不进日志。
- *
- * ★ 2026-11-30 删除两张卡（出网改由系统层 TUN 分流后都成了冗余）：
- *   - 「① 代理别名」：往 rc 写 `export http_proxy=127.0.0.1:<端口>` 在 TUN 下是多加一跳，
- *     端口对不上（写死 7897，实际在 1082）时终端还会直接断网。本应用不再改动 shell 配置。
- *   - 「④ 代理端口」：端口不再被任何代码读取。
- */
+// MacKit · 系统初始化（视图）
 
 export default {
   id: 'sysinit',
@@ -25,7 +11,7 @@ export default {
     const body = el('div');
     root.append(head, body);
 
-    // ============================ 数据加载 ============================
+    // 数据加载
     async function load() {
       body.innerHTML = '';
       body.append(el('div', { class: 'view-loading', text: '正在读取系统状态…' }));
@@ -47,7 +33,7 @@ export default {
       body.append(gitSection(d.gitForm || [], d.git || {}), tokenSection(d));
     }
 
-    // ============================ Git 全局配置 ============================
+    // Git 全局配置
     function gitSection(gitForm, git) {
       const rows = el('div', { class: 'card__rows' });
       st.gitInputs.clear();
@@ -96,7 +82,7 @@ export default {
       if (ok) { try { await ctx.runTask('sysinit', 'apply_git_config', { changes }, { confirm: true }); } catch { /* runTask 内部已 toast */ } }
     }
 
-    // ============================ GitHub 凭据 ============================
+    // GitHub 凭据
     function tokenSection(d) {
       st.userInput = el('input', { type: 'text', placeholder: 'GitHub 用户名', style: 'min-width:180px', autocomplete: 'off' });
       st.tokenInput = el('input', { type: 'password', placeholder: 'ghp_…（不会回显）', style: 'min-width:240px', autocomplete: 'off' });
@@ -130,7 +116,6 @@ export default {
       return ui.card('GitHub 凭据', el('div', {}, [
         el('div', { class: 'muted', text: d.tokenExists ? '状态：🟢 检测到已有凭据' : '状态：⚠ 凭据缺失' }),
         steps,
-        // 三个控件排一行：原先全塞在一条 .field__row 里，窗口一窄就换行，
         // 按钮被挤成三行竖排（「写入/钥匙/串」），输入框也各自错位。
         el('div', {
           style: 'display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) auto; gap:var(--space-3); align-items:end; margin-top:var(--space-3)',

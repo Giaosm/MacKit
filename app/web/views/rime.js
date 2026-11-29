@@ -1,28 +1,5 @@
-/**
- * MacKit · Rime 输入法（视图）
- *
- * 语义移植自原 `shell/rime_ice.sh`（参考脚本已于 2026-09-16 从仓库移除）。
- *
- * 契约：
- *   - GET /api/rime/status      → 11 字段状态（rimeDir/dirExists/plumExists/mainSchemaExists/
- *                                 squirrelDeployable/squirrelBin/currentSkin/currentLayout/currentOrientation/skinSource/status）
- *   - GET /api/rime/skins       → SkinResult { schemes:[22 SkinEntry], source }
- *   - GET /api/rime/appearance  → { status, current, currentSchema, schemes:[8 输入方案],
- *                                 layouts:[4 布局], skinSource, grammarModels:[{name,size}],
- *                                 grammarApplied:[schemaId…] }
- *   - 语法模型三动作分离：install_grammar（仅下载模型） / apply_grammar / remove_grammar（写/删 ${schema}.custom.yaml，destructive 需确认）
- *   - GET /api/rime/upstream    → { localVersion, localSyncedAt, upstreamLatest:{date,title}, upToDate, remoteError, checkedAt }
- *   - GET /api/rime/grammar-upstream → 万象模型是否有新版 { installed, localSize, localMtime,
- *                                 remoteSize, remoteUpdatedAt, upToDate, remoteError, checkedAt }
- *     （判等看文件大小）
- *   - 两者同一套交互（2026-11-26 与 LibreTV 对齐）：进页面即查、结果缓存 5 分钟（切页不重复联网）、
- *     结论行常驻展示；「更新」按钮只在上游明确有新版本时可点，未安装时是「安装」。
- *   - 色值一律用服务端归一化的 {hex, alpha}；前端**只做 rgba() 合成**，不重复解析 AARRGGBB。
- *   - hasColors=false（native）→ colors=null → 中性色兜底，不报错、不丢卡。
- *   - 输入方案无切换入口（2026-09-16 删除，F4 选单由 Rime 记住选择）；当前方案在状态卡只读展示。
- */
+// MacKit · Rime 输入法（视图）
 
-// 联网：2026-11-30 起不再有通道概念（出网由系统层 TUN 分流），本页只负责触发任务。
 const SOURCE_LABEL = { squirrel: 'squirrel.yaml', build: 'build/squirrel.yaml', degraded: '降级（仅名称）' };
 
 /** 缩略图共用底：棋盘格表示「候选窗浮在桌面之上」，半透明皮肤（alpha<1）能看出叠色 */
@@ -30,11 +7,7 @@ const PREVIEW_BG = 'border-radius:6px; padding:5px; background:repeating-conic-g
 /** 卡片「本次挑选」的描边（与「当前生效」的徽章不是一回事） */
 const CARD_SELECTED = ' border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);';
 
-/**
- * 上游结论的 5 分钟缓存（跨 mount 复用）。
- * 词库 / 模型的「有没有新版」进页面就要看得到，但每次切页都联网没必要；
- * 点「检查…更新」或任务结束后会强制重查并覆盖缓存。与 LibreTV 模块同一套口径。
- */
+// 上游结论的 5 分钟缓存（跨 mount 复用）。
 let vocabUpstreamCache = { at: 0, value: null };
 let grammarUpstreamCache = { at: 0, value: null };
 const UPSTREAM_TTL_MS = 5 * 60_000;
@@ -56,7 +29,6 @@ export default {
       // 上游结论：有 5 分钟内缓存就直接用，省掉切页时的一次联网
       upstream: cacheFresh(vocabUpstreamCache) ? vocabUpstreamCache.value : null,
       checkingUpstream: false,
-      // 万象模型版本检测（2026-11-23 新增）：与词库检测同款，但判等看的是文件大小
       grammarUpstream: cacheFresh(grammarUpstreamCache) ? grammarUpstreamCache.value : null,
       checkingGrammar: false,
     };
@@ -66,7 +38,7 @@ export default {
     const body = el('div');
     root.append(head, body);
 
-    // ============================ 数据 ============================
+    // 数据
     /** 重入保护：任务 done 事件可能连发，重复 load 会重复请求并反复重建整页 DOM */
     let loading = false;
     async function load() {
@@ -80,8 +52,6 @@ export default {
         ]);
         S.status = status; S.skins = skins; S.appearance = appearance;
         // appliedXxx = 配置里**正在生效**的值（决定「当前使用」徽章）；
-        // S.skin / S.layoutIdx = 用户**正在挑选**的值（决定蓝色选择框），两者刻意分开：
-        // 点一下卡片不等于已应用，徽章不能跟着跑。
         if (status.currentSkin) S.appliedSkin = status.currentSkin;
         if (status.currentLayout) {
           S.appliedLayoutIdx = layoutIndexOf(appearance.layouts, status.currentLayout, status.currentOrientation);
@@ -103,7 +73,7 @@ export default {
     }
     const gated = () => !!(S.status && S.status.mainSchemaExists === false);     // 主方案缺失 → 置灰
 
-    // ============================ 渲染 ============================
+    // 渲染
     function render() {
       head.innerHTML = '';
       head.append(
@@ -180,10 +150,7 @@ export default {
       ]));
     }
 
-    /**
-     * 检查上游词库是否有新版本（对比本地与 GitHub main 的 dict version）。
-     * @param {boolean} [showToast] 手动点「检查词库更新」时为 true；进页面自动查时静默
-     */
+    // 检查上游词库是否有新版本（对比本地与 GitHub main 的 dict version）。
     async function checkUpstream(showToast) {
       S.checkingUpstream = true;
       render();
@@ -202,11 +169,7 @@ export default {
       render();
     }
 
-    /**
-     * 检查万象模型是否有新版本（对比本地 .gram 与上游 LTS 资产）。
-     * 判等依据是**文件大小**：.gram 每次重打包大小都会变，大小相同基本就是同一份
-     * （详见 lib/rime.js 的 queryGrammarUpstream 注释）。
-     */
+    // 检查万象模型是否有新版本（对比本地 .gram 与上游 LTS 资产）。
     async function checkGrammarUpstream(showToast) {
       S.checkingGrammar = true;
       render();
@@ -277,7 +240,7 @@ export default {
         text: !wanxiang ? '⬇ 安装万象模型' : (mdlUpd ? '⬆ 更新万象模型' : '更新万象模型'),
         disabled: !!wanxiang && !mdlUpd,   // 已装且上游没新版 → 不让点
         title: !wanxiang
-          ? '下载万象 LTS 模型（约 400MB，代理优先），所有方案共享'
+          ? '下载万象 LTS 模型（约 400MB），所有方案共享'
           : mdlUpd
             ? `上游有新模型${g && g.remoteUpdatedAt ? `（${fmtDay(Date.parse(g.remoteUpdatedAt))}）` : ''}，点击下载覆盖`
             : g && g.remoteError
@@ -303,7 +266,6 @@ export default {
         on: { click: () => removeGrammar() },
       });
 
-      // 版本检测（2026-11-23）：与词库检测同款入口，进页面自动查一次，也可手动重查。
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
         text: S.checkingGrammar ? '⏳ 检测中…' : '⟳ 检查模型更新',
@@ -355,7 +317,7 @@ export default {
       try { await ctx.runTask('rime', 'remove_grammar', { schema: S.grammarScheme }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
-    // ============================ 皮肤网格 ============================
+    // 皮肤网格
     function skinGrid() {
       const list = (S.skins && S.skins.schemes) || [];
       // 比 grid--4 更密：缩略图不需要 190px，一屏能看到更多款
@@ -388,13 +350,7 @@ export default {
       return btn;
     }
 
-    /**
-     * 候选窗示意：按 squirrel.yaml 的真实字段渲染（颜色按区域取值 + 圆角 / 字号 / 编号 / 排列）。
-     * 缺失字段走 Squirrel 的回退链，而不是一律灰色：
-     *   候选文字 → candidateText → text
-     *   高亮候选 → hilitedCandidateText → hilitedText → 候选文字
-     *   编号     → candidateLabel → label → comment → 文字色
-     */
+    // 候选窗示意：按 squirrel.yaml 的真实字段渲染（颜色按区域取值 + 圆角 / 字号 / 编号 / 排列）。
     function candidatePreview(sk) {
       const c = (sk && sk.colors) || {};
       const m = (sk && sk.meta) || {};
@@ -487,12 +443,7 @@ export default {
       ]);
     }
 
-    // ============================ 布局 + 应用外观 ============================
-    /**
-     * 布局缩略图：直接把「候选排列 × 文字方向」画出来，不再用「横向/水平」这类文字描述。
-     *   · candidate_list_layout: stacked → 候选上下堆叠；linear → 候选并排
-     *   · text_orientation: vertical → 每个候选词逐字竖排（中文传统写法）
-     */
+    // 布局 + 应用外观
     function layoutPreview(l) {
       const stacked = l.layout === 'stacked';
       const vertical = l.orientation === 'vertical';
@@ -586,7 +537,7 @@ export default {
       return lines;
     }
 
-    // ============================ 工具 ============================
+    // 工具
     const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
     /** {hex,alpha} → rgba()（后端已把 Rime 的 BGR 转成 #RRGGBB，这里只做合成）。 */
     function cssColor(c) {
@@ -607,10 +558,6 @@ export default {
     }
 
     // 任务结束后刷新状态。
-    // ★ install_or_update 成功时还要**作废并复检**上游结论：「⬆ 上游词库有新更新」是按
-    //   本地词库文件 mtime 与上游提交时间比的，更新完不重算就会一直挂着，只有手动再点一次
-    //   「检查词库更新」才消失（2026-09-19 修）。复检前先把结论清空，这样即使复检失败
-    //   （离线）也不会把旧结论留在页面上。
     ctx.on('done', async (t) => {
       if (!t || t.module !== 'rime') return;
       const vocabChanged = t.action === 'install_or_update' && t.status === 'ok';

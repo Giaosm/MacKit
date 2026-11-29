@@ -1,28 +1,4 @@
-/**
- * MacKit · 备份中心（后端模块）：WebDAV 备份 / 恢复 / 删除
- *
- * 2026-09-16 自动备份（集中备份目录 + Rime 原地 .bak）全部移除；
- * 2026-09-17 手动导出 / 导入本地 JSON 文件也整体移除（前端已无入口）。
- * 至此本模块只剩一条链路：把备份信封上传到**自建 WebDAV**，换电脑或误改配置后
- * 从远程列出 / 下载 / 删除。`applyPayloadSteps` 是「把信封应用到本机」的唯一实现。
- *
- * 备份内容（全部小体量文本；词库 / 模型等大文件不打包，导入后按需重新下载）：
- *   - brewgo  : ~/.brewgo_config（镜像源；端口字段 2026-11-30 移除）
- *   - git     : Git 全局配置（sysinit 白名单 6 键，仅记录非空值）
- *   - github  : 钥匙串 GitHub 凭据（**明文 Token**，用户已确认打入；绝不写日志）
- *   - rime    : Rime 目录下全部 *.custom.yaml 原文（外观 squirrel.custom.yaml、
- *               方案列表 default.custom.yaml、语法模型补丁等）+ 已装 .gram 清单
- *   - rime.userDicts : 用户词典文本（个人词频 / 自造词）——2026-11-23 新增，是唯一
- *               无法重建的数据（配置能重敲、词库能重下、模型能重装，词频丢了就没了）
- *
- * 安全约束：
- *   - Token 只从 `git credential-osxkeychain get` 读取、只经 stdin 写回 `store`，
- *     绝不写入日志（ctx.log 一律不含 Token 字面量）；
- *   - 从 WebDAV 恢复 / 删除远程记录 均为 destructive 动作（重写用户配置或删远程文件），
- *     走 runner 二次确认门；
- *   - WebDAV 凭据独立存 `~/.mackit/webdav.json`（600，明文），只经 Authorization 头传递，
- *     绝不进日志 / 响应 / URL（见 lib/store.js 与 lib/webdav.js）。
- */
+// MacKit · 备份中心（后端模块）：WebDAV 备份 / 恢复 / 删除
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,12 +14,12 @@ const { DAV_ERR } = webdav;
 
 const GIT_KEYS = git.GIT_KEYS;
 
-// ------------------------------ 工具 ------------------------------
+// 工具
 const readTextSafe = paths.readTextSafe;
 
 const runGit = git.run;
 
-// ------------------------------ 导出（收集） ------------------------------
+// 导出（收集）
 /** Rime 目录下需要备份的配置文件清单（*.custom.yaml 原文）。 */
 function collectRimeFiles() {
   const out = [];
@@ -73,24 +49,7 @@ function collectGrammarModels() {
 const USERDICT_MAX_BYTES = 8 * 1024 * 1024;
 const DICT_MANAGER = paths.RIME_DICT_MANAGER;
 
-/**
- * 导出用户词典（`*.userdb` LevelDB 目录 → Rime 标准文本）。
- *
- * ★ 2026-11-23 新增。此前备份只含 `*.custom.yaml`，换个电脑，**个人词频与自造词全丢**，
- *   而那是唯一真正无法重建的东西（配置能重敲、词库能重下、模型能重装）。
- *
- * 两个必须绕开的坑（都实测过）：
- *   ① `rime_dict_manager -e` 直接对 ~/Library/Rime 跑会失败：
- *      `Error opening db 'rime_ice' read-only.` —— Squirrel 常驻进程持有 LevelDB 的 LOCK。
- *      解法：把 `*.userdb` **复制**到临时目录，对副本导出（锁不跟随文件）。
- *   ② 这个打包版不是上游参数：`-e <dict> <out.txt>` 要两个参数，`-d` 不支持（会 "invalid arguments."），
- *      并且**以 cwd 作为用户目录**，所以必须 `cwd = 副本目录`。
- *
- * 体积实测：1.0 MB 的 LevelDB → 241 KB 文本 / 12,553 条，进信封毫无压力。
- *
- * @param {object} ctx 任务上下文（仅用于日志）
- * @returns {Promise<Array<{name:string, text:string}>>}
- */
+// 导出用户词典（`*.userdb` LevelDB 目录 → Rime 标准文本）。
 async function collectUserDicts(ctx) {
   const out = [];
   let names = [];
@@ -141,14 +100,8 @@ async function collectUserDicts(ctx) {
   return out;
 }
 
-/**
- * 收集备份数据（payload 本体，不含信封）。
- * 含钥匙串里的 GitHub 凭据（明文 Token）—— 只在 webdav_backup 的「收集」步调用，
- * 结果只进上传信封，绝不写日志 / 落盘。
- * @returns {Promise<object>}
- */
+// 收集备份数据（payload 本体，不含信封）。
 async function collectData(ctx) {
-  const brewgo = store.readBrewgo();
   const gitCfg = {};
   for (const key of GIT_KEYS) {
     const v = await git.config(key);
@@ -157,10 +110,7 @@ async function collectData(ctx) {
   // 用户词典要跑 rime_dict_manager（子进程），放在最后收集，失败只降级不中断备份
   const userDicts = await collectUserDicts(ctx);
   return {
-    // mirrorRaw 一并备份：自定义镜像（枚举外的自建源 / URL）只存在原始行里，
-    // 只带枚举 mirror 的话「备份 → 恢复」会把它悄悄改写成 official。
-    // 只有镜像源（端口 2026-11-30 移除：不再被任何代码读取）
-    brewgo: { mirror: brewgo.mirror, mirrorRaw: brewgo.mirrorRaw },
+    // 移除，这个文件没有任何代码读取；备份它只会让信封里多一段永远用不上的数据。
     git: gitCfg,
     github: await git.readCredential(),
     // userDicts：用户词典文本（个人词频 / 自造词）。唯一无法重建的数据，优先级最高。
@@ -168,11 +118,7 @@ async function collectData(ctx) {
   };
 }
 
-// -------------------- 信封校验 + 应用（WebDAV 恢复复用） --------------------
-/**
- * 校验并归一化备份 payload（纯函数）。不合法抛 PARSE_FAILED。
- * @returns {{createdAt:number, data:object}}
- */
+// 信封校验 + 应用（WebDAV 恢复复用）
 function validatePayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new AppError(ERR.PARSE_FAILED, '备份文件格式不正确：应为 JSON 对象');
@@ -209,23 +155,7 @@ function applyRimeFiles(ctx, files) {
   }
 }
 
-/**
- * 恢复用户词典：落 txt → 挪开现有 userdb → `-i` 导入 → 交给后续「重新部署」加载。
- *
- * ★ 为什么是 `-i` 而不是 `-r`（2026-11-23 实测对比，这点很关键）：
- *   `-r xxx.userdb.txt` 的文本格式与 `-e` 导出**并不对称** —— 导出的 `词\t编码\t频率`
- *   经 `-r` 再导出会变成 `编码\t词\t0`（两列对调、频率归零），等于把词库搞坏。
- *   `-i` 才是对称的：12553 条导出 → 导入 → 再导出，**集合完全一致**。
- *
- * ★ 为什么先 rename 现有 userdb：
- *   Squirrel 常驻进程持有 LevelDB 的 LOCK，直接 `-i` 写原目录会失败。rename 是原子操作，
- *   旧文件句柄继续有效，因此**不需要退出输入法**；新路径不存在时 `-i` 会自己创建 db 并导入。
- *   旧目录只临时挪到 `<name>.userdb.restore-tmp`，**导入成功即删除**（用户明确不要留档）；
- *   导入失败则原样挪回，保证「失败的恢复不改变现状」。
- *
- * @param {object} ctx
- * @param {unknown} dicts 备份里的 rime.userDicts
- */
+// 恢复用户词典：落 txt → 挪开现有 userdb → `-i` 导入 → 交给后续「重新部署」加载。
 async function applyUserDicts(ctx, dicts) {
   const list = Array.isArray(dicts) ? dicts : [];
   if (!list.length) { ctx.log('info', '备份中无用户词典，跳过'); return; }
@@ -246,8 +176,6 @@ async function applyUserDicts(ctx, dicts) {
 
     const dbPath = `${paths.RIME_DIR}/${name}.userdb`;
     // 旧的 db 只**临时**挪开（导入期间腾出路径给新库），成功后立即删除 —— 不保留任何 .bak 留档。
-    // 挪开是必需的：Squirrel 常驻持有 LOCK，不腾路径 `-i` 会失败；rename 是原子的，
-    // 旧句柄继续有效，所以不需要让输入法退出。
     const parkedPath = `${dbPath}.restore-tmp`;
     let parked = false;
     if (paths.exists(dbPath)) {
@@ -278,13 +206,7 @@ async function applyUserDicts(ctx, dicts) {
   ctx.log('info', '下一步「重新部署输入法」会让 Squirrel 加载这份词典');
 }
 
-/**
- * 共享步骤生成器：把备份信封「应用到本机」的 6 步（validate / brewgo /
- * git / github / rime / deploy）。只被 `webdav_restore` 使用，是这条链路的唯一实现。
- *
- * @param {() => object} getPayload 惰性取信封（restore 场景下信封在「下载」步才就绪）
- * @returns {Array<{id:string,title:string,run:(ctx:object)=>Promise<void>}>}
- */
+// 共享步骤生成器：把备份信封「应用到本机」的 5 步（validate / git / github /
 function applyPayloadSteps(getPayload) {
   return [
     {
@@ -292,16 +214,6 @@ function applyPayloadSteps(getPayload) {
       run: async (ctx) => {
         const { createdAt } = validatePayload(getPayload());
         ctx.log('ok', createdAt ? `备份创建于 ${new Date(createdAt).toLocaleString()}` : '备份（无创建时间戳）');
-      },
-    },
-    {
-      id: 'brewgo', title: '恢复镜像源',
-      run: async (ctx) => {
-        const { data } = validatePayload(getPayload());
-        if (!data.brewgo || typeof data.brewgo !== 'object') { ctx.log('info', '备份中无镜像源配置，跳过'); return; }
-        // 旧信封里的 httpPort / socksPort 会被 normalizeBrewgoInput 忽略
-        const b = store.writeBrewgo(data.brewgo);
-        ctx.log('ok', `已恢复 ~/.brewgo_config：MIRROR=${b.mirror || '(未变)'}`);
       },
     },
     {
@@ -371,7 +283,7 @@ function applyPayloadSteps(getPayload) {
   ];
 }
 
-// ------------------------------ WebDAV 备份 ------------------------------
+// WebDAV 备份
 
 /** WebDAV 列表查询（GET /api/webdav/backups）。 */
 async function webdavList() {
@@ -386,7 +298,7 @@ async function webdavList() {
 }
 
 const actions = {
-  // -------- 备份到 WebDAV（上传信封） --------
+  // 备份到 WebDAV（上传信封）
   webdav_backup: {
     title: '备份到 WebDAV',
     destructive: false,
@@ -410,9 +322,6 @@ const actions = {
           id: 'collect', title: '收集本机设置',
           run: async (ctx) => {
             payloadRef = { app: 'MacKit', version: 1, createdAt: Date.now(), data: await collectData(ctx) };
-            // ★ readCredential 返回 null 有三种原因：钥匙串里没有（正常）、读取超时、用户拒绝了
-            //   授权弹窗。它们无法区分，所以不能无条件宣称「含凭据」——否则用户换机恢复后
-            //   发现 Token 缺失，却一直以为备份是完整的（2026-09-25 修）。
             if (payloadRef.data.github) ctx.log('ok', '已收集本机设置（含钥匙串 GitHub 凭据，绝不写日志）');
             else ctx.log('warn', '未读到钥匙串 GitHub 凭据（可能未配置，或读取被拒绝 / 超时）——本次备份不含 Token');
           },
@@ -448,7 +357,7 @@ const actions = {
     },
   },
 
-  // -------- 从 WebDAV 恢复（下载 + 复用导入 7 步） --------
+  // 从 WebDAV 恢复（下载 + 复用导入 7 步）
   webdav_restore: {
     title: '从 WebDAV 恢复备份',
     destructive: true,
@@ -486,7 +395,7 @@ const actions = {
     },
   },
 
-  // -------- 删除远程记录 --------
+  // 删除远程记录
   webdav_delete: {
     title: '删除 WebDAV 备份',
     destructive: true,

@@ -1,20 +1,4 @@
-/**
- * MacKit · HTTP 边界
- *
- *   - 仅监听 127.0.0.1；端口从 18080 起，EADDRINUSE 则 +1 顺延
- *   - 静态托管 web/（Cache-Control: no-store，零外部资源）
- *   - REST 路由（统一包裹 { ok, data } / { ok, error }）
- *   - SSE 挂载（hello 快照 + Last-Event-ID 补齐 + 15s 心跳）
- *   - confirm 二次确认基座（destructive 动作强制 confirm:true）
- *   - /api/ 来源校验：Host 必须是回环主机名、Origin（若有）必须与 Host 同源 —— 防 CSRF / DNS rebinding
- *   - /api/shutdown 优雅退出（取消运行中任务 → 关 SSE → 关服务 → 退出 → 删 runtime.json）
- *
- * 本文件不做业务逻辑；功能模块通过「动态导入 + 注册表」接入：
- *   - 每个模块默认导出 ModuleDefinition：{ id, actions, queries? }
- *   - actions[action] = { title, destructive?, steps(params, ctx), finalize? }
- *   - queries[queryName] = (params) => Promise<data>（本文件约定的只读查询扩展点）
- *   模块文件缺失时该模块相关接口返回 501，不影响服务启动。
- */
+// MacKit · HTTP 边界
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -40,11 +24,7 @@ const VERSION = readVersion();
 
 function log(...args) { console.log('[MacKit]', ...args); } // 被启动器重定向到 ~/.mackit/server.out
 
-// ------------------------------ 功能模块注册表（动态接入） ------------------------------
-/**
- * 要加载哪些模块、各自对应哪个文件 —— **由模块清单派生**（web/modules.js 是唯一事实源）。
- * 此前这里是手写的一份、前端 NAV 又一份：漏一处就出现「界面有入口而服务端不认」。
- */
+// 功能模块注册表（动态接入）
 const MODULE_FILES = Object.freeze(Object.fromEntries(BACKEND_MODULES.map((m) => [m.id, m.backend])));
 const registry = new Map();
 
@@ -70,7 +50,7 @@ async function queryModule(moduleId, queryName, params) {
   return await q(params || {});
 }
 
-// ------------------------------ 响应工具 ------------------------------
+// 响应工具
 /** HTTP 状态码映射（body 结构不变，仅状态码便于排查）。 */
 function statusForCode(code) {
   switch (code) {
@@ -111,7 +91,7 @@ function sendJson(res, status, body) {
 function ok(res, data) { sendJson(res, 200, { ok: true, data }); }
 function sendError(res, err) { const obj = toErrObj(err); sendJson(res, statusForCode(obj.code), { ok: false, error: obj }); }
 
-// ------------------------------ 请求体 ------------------------------
+// 请求体
 const MAX_BODY = 1_000_000;
 
 function readBody(req) {
@@ -136,7 +116,7 @@ function readBody(req) {
   });
 }
 
-// ------------------------------ 静态文件 ------------------------------
+// 静态文件
 const MIME = Object.freeze({
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -160,7 +140,7 @@ function serveStatic(res, pathname) {
   });
 }
 
-// ------------------------------ SSE ------------------------------
+// SSE
 const sseClients = new Set();
 const HEARTBEAT_MS = 15_000;
 
@@ -227,26 +207,12 @@ function handleSse(req, res, taskId, url) {
   req.on('close', cleanup);
 }
 
-// ------------------------------ 路由 ------------------------------
+// 路由
 
-/**
- * 任务 id 白名单，与 runner.newTaskId() 的产物一一对应：`t_<毫秒时间戳>_<6 位小写 hex>`。
- *
- * 为什么必须校验：这些 id 来自 URL，会被 decodeURIComponent 还原，而下游
- * store.readHistory / store.readLog 用 `path.join(目录, `${id}.json`)` 拼路径。
- * 若不校验，`GET /api/history/..%2Fwebdav` 中的 `%2F` 解码后变成 `/`，即可穿越读取
- * ~/.mackit 之外的任意 *.json / *.log（实测能读出 webdav.json 里的明文密码）。
- */
+// 任务 id 白名单，与 runner.newTaskId() 的产物一一对应：`t_<毫秒时间戳>_<6 位小写 hex>`。
 const TASK_ID_RE = /^t_\d+_[0-9a-f]{6}$/;
 
-/**
- * decodeURIComponent 的安全包装：畸形转义（如 `%`、`%zz`、`%E0%A4`）会抛 URIError，
- * 原先会被顶层 catch 兜成 502 CMD_FAILED "URI malformed" —— 不泄露也不挂死，但语义不对。
- * 这类输入本质是「路径里的 id 不存在」，统一转成 NOT_FOUND（404）。
- * @param {string} raw URL 路径段（未解码）
- * @param {string} [message='未找到该目标'] 面向用户的 404 文案
- * @returns {string} 解码后的字符串
- */
+// decodeURIComponent 的安全包装：畸形转义（如 `%`、`%zz`、`%E0%A4`）会抛 URIError，
 function safeDecode(raw, message = '未找到该目标') {
   try { return decodeURIComponent(raw); }
   catch { throw new AppError(ERR.NOT_FOUND, message); }
@@ -259,14 +225,7 @@ function requireTaskId(raw) {
   return id;
 }
 
-/**
- * 解析并提交一个「模块动作」任务（POST /api/tasks 的唯一实现）。
- *
- * 校验链：模块存在 → 动作存在且有 steps → destructive 需 confirm → 透传模块声明的 lane。
- *
- * @param {{module?:string, action?:string, params?:object, confirm?:boolean}} body 请求体
- * @returns {{taskId:string, task:object}}
- */
+// 解析并提交一个「模块动作」任务（POST /api/tasks 的唯一实现）。
 function submitModuleAction(body) {
   const moduleId = String((body && body.module) || '');
   const action = String((body && body.action) || '');
@@ -287,26 +246,13 @@ function submitModuleAction(body) {
   return { taskId: task.id, task };
 }
 
-/**
- * 只读查询路由表：HTTP 路径 → 模块 query（一行一条）。
- *
- * 为什么用表：此前 15 条路由各写一段 `if (method === 'GET' && pathname === '…')`，每段都要
- * `ok(res, await queryModule(…))` 加手抄参数 —— 加一条路由复制 4 行，还容易抄错参数名。
- * 现在白名单一眼看完，改参数只改一处。
- * ★ 仍然是**显式白名单**：表里没有的路径不会转发到任何模块，模块也拿不到任意 query 名
- *   （模块内部的 queries 只按名字取，不接受外部传入的名字）。
- *
- * 字段：method（默认 GET）/ path / module / query /
- *       params(url, body) → 参数对象（默认空表）/ body:true 表示要先解析 JSON 请求体 /
- *       guard → 有可见副作用的接口用的"必须由界面发起"那道闸（避免跨站子请求反复触发）
- */
+// 只读查询路由表：HTTP 路径 → 模块 query（一行一条）。
 const QUERY_ROUTES = Object.freeze([
   // Rime
   { path: '/api/rime/skins', module: 'rime', query: 'skins' },
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/upstream', module: 'rime', query: 'upstream' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
-  // 系统初始化（别名预览接口已随「① 代理别名」移除，2026-11-30）
   { path: '/api/sysinit/state', module: 'sysinit', query: 'state' },
   // MacKit 自更新（force=1 绕过缓存）
   {
@@ -367,22 +313,7 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  // 注：/api/env 与 /api/brew/* 已随「总览」「Homebrew 管家」两个模块删除（2026-11-30）。
-  //     配置读写只剩 ~/.brewgo_config 的 MIRROR（写入方由备份恢复与命令行使用）。
-  if (pathname === '/api/config' && method === 'GET') { ok(res, { brewgo: store.readBrewgo() }); return; }
-  if (pathname === '/api/config' && method === 'PUT') {
-    const body = await readBody(req);
-    if (body.mirror !== undefined) {
-      store.writeBrewgo({
-        // 未显式给 mirror 时传 undefined → writeBrewgo 不改写 MIRROR 行
-        mirror: typeof body.mirror === 'string' ? body.mirror : undefined,
-      });
-    }
-    ok(res, { brewgo: store.readBrewgo() });
-    return;
-  }
-
-  // ------------------------------ 只读查询：查表分发 ------------------------------
+  // 只读查询：查表分发
   // 表在上面（QUERY_ROUTES）。命中即：可选同源闸 → 可选解析请求体 → 组参数 → 调模块 query。
   const route = QUERY_ROUTES_BY_KEY.get(`${method} ${pathname}`);
   if (route) {
@@ -426,7 +357,6 @@ async function handleApi(req, res, url) {
       throw new AppError(ERR.PARSE_FAILED, 'WebDAV 地址里不要写账号密码',
         '请把用户名 / 密码填到下面的对应输入框（URL 里的 userinfo 不参与认证）');
     }
-    // ★ 地址形状在**写入口**就校验（协议 / userinfo / 查询串与片段）：
     //   坏地址一旦落盘，要等到用户点「上传备份」时才报错，而且症状（打错资源）很难联想回 URL。
     if (body.url) validateDavUrl(body.url);
     // password 缺省（未传）→ 保持原密码；显式传 '' → 清空（见 store.writeWebdav）
@@ -441,14 +371,10 @@ async function handleApi(req, res, url) {
     return;
   }
 
-
-  // 历史
   if (method === 'GET' && pathname === '/api/history') { ok(res, store.listHistory()); return; }
   const histMatch = /^\/api\/history\/([^/]+)$/.exec(pathname);
   if (method === 'GET' && histMatch) {
     const id = requireTaskId(histMatch[1]);
-    // getTask 内部已经「内存优先、回落历史」（见 runner.getTask），此前的 `|| store.readHistory(id)`
-    // 是永远走不到的死分支（2026-09-21 收敛为唯一入口）。
     const task = runner.getTask(id);
     if (!task) throw new AppError(ERR.NOT_FOUND, '未找到该任务');
     ok(res, { task, log: store.readLog(id) });
@@ -508,20 +434,7 @@ async function handleApi(req, res, url) {
   throw new AppError(ERR.NOT_FOUND, `未知接口：${method} ${pathname}`);
 }
 
-/**
- * 本机来源校验（防 CSRF / DNS rebinding）。
- *
- * 服务只绑回环地址，但**浏览器里任意网页都能向 http://127.0.0.1:18080 发请求**：
- * 简单请求不触发 CORS 预检，请求会真的送达并被处理（只是响应体读不到）。所以必须自己看两个头：
- *   · Host   —— 必须是回环主机名。挡 DNS rebinding：evil.com 解析到 127.0.0.1 时
- *               Host 仍是 evil.com，浏览器就认为同源、连响应体也能读走。
- *   · Origin —— 若存在，必须与 Host **同源（含端口）**。挡跨站 fetch / 表单 POST。
- *
- * 刻意宽松之处：**缺 Origin 头一律放行**。curl、HTTP/1.0 客户端、同源顶层导航都不发它，
- * 而这些场景本就没有「被第三方网页利用」的风险。
- *
- * 只校验 `/api/`：静态资源是本地代码、不含任何密钥，没必要让浏览器中途吃 403。
- */
+// 本机来源校验（防 CSRF / DNS rebinding）。
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function checkApiOrigin(req) {
@@ -538,19 +451,7 @@ function checkApiOrigin(req) {
   if (o.host.toLowerCase() !== host.toLowerCase()) throw new AppError(ERR.FORBIDDEN, '来源不被允许');
 }
 
-/**
- * 要求该请求**确由 MacKit 界面发起**（用于带可见副作用的 GET 路由）。
- *
- * ★ 为什么单独要一道闸（2026-09-21 修）：`checkApiOrigin` 刻意「缺 Origin 一律放行」，
- *   但跨站 `<img src="http://127.0.0.1:18080/api/...">` 这类子资源请求**根本不带 Origin**，
- *   于是任意网页都能反复触发带可见副作用的接口（如扫描 /Applications、重启服务）—— DoS。
- *   浏览器会为这类请求带上 `Sec-Fetch-Site`，用它区分：
- *     · same-origin / none（界面内 fetch、用户在地址栏直接打开）→ 放行；
- *     · 其它（cross-site / same-site）→ 拒绝。
- *   完全没有该头的客户端（curl、老浏览器）回落到原来的 Origin 规则，命令行用法不受影响。
- * @param {import('node:http').IncomingMessage} req
- * @param {string} what 用于错误文案的动作名
- */
+// 要求该请求**确由 MacKit 界面发起**（用于带可见副作用的 GET 路由）。
 function requireUiTriggered(req, what) {
   const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   if (site === 'same-origin' || site === 'none') return;
@@ -563,9 +464,6 @@ function requireUiTriggered(req, what) {
 async function handler(req, res) {
   try {
     // 解析必须放在 try 内：`new URL('//', base)` 会抛 Invalid URL（`//` 被当作
-    // protocol-relative 的权威段）。若在 try 外解析，畸形路径（GET //、///…）会让异常
-    // 逃出 catch → 连接永不返回（挂死）+ stderr 打印未处理的 Promise 拒绝。
-    // parseReqUrl 会先把开头的连续斜杠折叠为单个 '/' 再解析，兜住这类畸形输入。
     const url = parseReqUrl(req.url, `http://${paths.LOOPBACK}`);
     if (url.pathname.startsWith('/api/')) {
       checkApiOrigin(req);
@@ -581,20 +479,14 @@ async function handler(req, res) {
   }
 }
 
-// ------------------------------ 运行态与生命周期 ------------------------------
+// 运行态与生命周期
 let currentPort = 0;
 let server = null;
 /** 本进程启动时刻（自更新后用于让用户一眼看出「服务是什么时候起来的」）。 */
 const BOOT_AT = Date.now();
 /** 重启流程互斥标记（见 restartService）。 */
 let restarting = false;
-/**
- * 正在处理中的 `/api/` 请求数，以及最近一个请求的到达时刻。
- *
- * 为什么需要：只读查询（/api/env、/api/list…）不经过 runner，`runner.isBusy()` 看不见它们，
- * 但重启会在 `server.close()` 时把这些请求的连接掐掉（前端表现为「请求失败」）。
- * 见 scheduleAutoRestart：有请求在处理 / 刚进来（安静窗口内）就不重启。
- */
+// 正在处理中的 `/api/` 请求数，以及最近一个请求的到达时刻。
 let inflightApi = 0;
 let lastApiAt = 0;
 
@@ -604,12 +496,7 @@ function writeRuntime(port) {
     fs.writeFileSync(paths.RUNTIME_JSON, JSON.stringify({ port, pid: process.pid, startedAt: Date.now() }, null, 2), 'utf8');
   } catch (err) { log('写入 runtime.json 失败：', err && err.message); }
 }
-/**
- * 删除运行态文件。
- * ★ 2026-09-21：只删**属于本进程**的那一份 —— 「重启服务」会先删旧文件、再拉起新进程；
- * 旧进程随后走 process.exit，若这里无条件 rmSync 就会把**新服务刚写好的 runtime.json 删掉**
- * （启动器随后找不到运行态、又会去拉第三个实例）。文件里的 pid 不是自己就一律不动。
- */
+// 删除运行态文件。
 function removeRuntime() {
   try {
     const cur = JSON.parse(fs.readFileSync(paths.RUNTIME_JSON, 'utf8'));
@@ -618,18 +505,7 @@ function removeRuntime() {
   try { fs.rmSync(paths.RUNTIME_JSON, { force: true }); } catch { /* ignore */ }
 }
 
-// ------------------------------ 「磁盘代码已换新」检测 ------------------------------
-/**
- * 记录本进程启动时**后端代码**在磁盘上的样子，之后每次 /api/health 比对。
- *
- * 为什么需要它：MacKit 的「更新 MacKit」只改磁盘上的文件，常驻服务里的 ES 模块**不会**重新加载
- * （Node 会一直用启动时那份）。而前端 HTML/JS 是每次请求现读磁盘的（见 serveStatic），于是会出现
- * 「按钮文案是新的、行为却是旧的」这种最难排查的状态（2026-09-20 实测踩到：用户点了新版按钮，
- * 实际跑的还是旧版单步动作，索引刷新那两步根本没执行）。
- * **只扫后端**：`server.js` + `lib/**` 下的 .js，外加 `web/modules.js`（它被后端 import，见下方说明）。
- * 前端其余文件与 `test/` 都是按需读取 / 不参与运行，改它们**不需要**重启 —— 之前这里递归扫整个
- * `app/`，于是改一个视图文件也会被判成「后端代码已更新」（加自动重启后还会白白重启一次）。
- */
+// 「磁盘代码已换新」检测
 function scanBackendCode(dir, out = []) {
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
@@ -648,24 +524,14 @@ function scanBackendCode(dir, out = []) {
   }
   return out;
 }
-/**
- * 某个文件是否属于「后端代码」（改了必须重启）。
- * ★ `web/modules.js` 是唯一的前端目录里的后端文件：它被 store.js / server.js import，
- *   同时又发给浏览器 —— 所以它变了既要重启后端，也要让页面刷新（webChangedAt 会覆盖到它）。
- */
+// 某个文件是否属于「后端代码」（改了必须重启）。
 function isBackendCodeFile(full) {
   const rel = path.relative(paths.APP_DIR, full);
   if (rel === 'server.js') return true;
   if (rel === path.join('web', 'modules.js')) return true;
   return rel.startsWith(`lib${path.sep}`);
 }
-/**
- * `web/` 下前端资源的**最近改动时刻**（毫秒）。
- *
- * 前端文件是每次请求现读磁盘的，但**已经打开的页面**里跑的还是加载那一刻的 JS ——
- * 刷新才会换新。浏览器自己无从得知，所以由后端给出这个时间戳：页面拿它和「自己加载的时刻」
- * 比较，晚于自己就是「页面已过期，请刷新」（见 app.js 的 syncHealthBanners）。
- */
+// `web/` 下前端资源的**最近改动时刻**（毫秒）。
 function latestWebMtime(dir, acc = 0) {
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return acc; }
@@ -683,11 +549,7 @@ let codeBaseline = null;
 function captureCodeBaseline() {
   codeBaseline = new Map(scanBackendCode(paths.APP_DIR).map(([f, m, sz]) => [f, `${m}:${sz}`]));
 }
-/**
- * 与基线比对。结果缓存 3s（/api/health 被多个标签页按 15s 轮询，没必要每次都 stat 一遍）。
- * @param {boolean} [force] 跳过缓存（任务刚结束时前端会带 force=1，见 /api/health 处的说明）
- * @returns {{changed:boolean, files:string[], webChangedAt:number}}
- */
+// 与基线比对。结果缓存 3s（/api/health 被多个标签页按 15s 轮询，没必要每次都 stat 一遍）。
 let codeCheckCache = { at: 0, value: { changed: false, files: [], webChangedAt: 0 } };
 function checkBackendCode(force = false) {
   if (!force && Date.now() - codeCheckCache.at < 3000) return codeCheckCache.value;
@@ -706,33 +568,14 @@ function checkBackendCode(force = false) {
   return codeCheckCache.value;
 }
 
-// ------------------------------ 代码换新后自动重启 ------------------------------
-/**
- * 后端代码换新后**自动重启**（2026-10-09）。
- *
- * 为什么：MacKit 的后端是常驻进程，磁盘上的代码改了必须重启才生效。此前每次都得手动
- * 「关闭服务 → 双击 MacKit.command」，界面上还要靠「代码已换新」横幅提醒用户去点一下 ——
- * 这是日常最高频的一步摩擦。
- *
- * 触发条件（**缺一不可**，任一条不满足就等下一个周期）：
- *   · 磁盘代码确实变了（复用 {@link checkBackendCode}，与横幅同一判据）；
- *   · 没有任务在跑、也没有存活子进程（否则会中途掐断升级 / 备份 / 解隔离）；
- *   · 本进程启动已超过 20s（避免刚起来就判自己过期）；
- *   · 距上次自动重启 ≥ 60s（冷却；正常也不会触发 —— 新进程的基线就是重启后的代码）。
- * 全程 try/catch：自动重启失败只是继续跑旧代码（横幅仍在），绝不影响服务本身。
- */
+// 代码换新后自动重启
 const AUTO_RESTART_CHECK_MS = 10_000;
 const AUTO_RESTART_MIN_UPTIME_MS = 20_000;
 const AUTO_RESTART_COOLDOWN_MS = 60_000;
 /** 「最近有请求进来」的安静窗口：刚进来的请求要给它跑完，别在重启瞬间拦腰截断。 */
 const API_QUIET_MS = 2_000;
 let lastAutoRestartAt = 0;
-/**
- * 上一次自动重启所针对的**代码指纹**（见 {@link codeSignature}）。
- * 记下来是为了「同一份代码只自动拉起一次」：正常情况下本进程会 exit、新进程重新计数，
- * 但万一重启没走完（异常路径、新进程立刻又判自己过期），冷却期一过就会再拉一次 ——
- * 对同一份起不来的代码那就是每 60s 白起一个进程。代码再变（你修好了 / 换了版本）指纹不同 → 自动恢复重试。
- */
+// 上一次自动重启所针对的**代码指纹**（见 {@link codeSignature}）。
 let autoRestartFailedSig = null;
 
 /** 当前后端代码的指纹（路径 + mtime + size），用于识别「还是那份起不来的代码」。 */
@@ -780,11 +623,7 @@ function waitForIdle(timeoutMs) {
 const GRACEFUL_WAIT_MS = 6_000;
 
 let shuttingDown = false;
-/**
- * 优雅关闭：取消运行中任务 → 关 SSE → 关服务 → 退出 → 删 runtime.json。
- * @param {string} reason 触发原因（写日志用）
- * @param {number} [exitCode=0] 退出码（异常路径如未捕获异常传 1）
- */
+// 优雅关闭：取消运行中任务 → 关 SSE → 关服务 → 退出 → 删 runtime.json。
 async function gracefulShutdown(reason, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -793,11 +632,7 @@ async function gracefulShutdown(reason, exitCode = 0) {
   finishExit(exitCode);
 }
 
-/**
- * 「静默」阶段：取消所有在执行的工作、回收子进程、关掉全部 SSE 连接。
- * gracefulShutdown（关闭服务）与 restartService（重启服务）共用同一套动作 ——
- * 重启就是「静默 → 拉起新进程 → 退出旧进程」，不能各自写一份而漂移。
- */
+// 「静默」阶段：取消所有在执行的工作、回收子进程、关掉全部 SSE 连接。
 async function quiesce() {
   try {
     // 多 lane 并行：逐个取消所有 lane 上的当前任务（而非仅 default lane 的那一个）。
@@ -807,8 +642,6 @@ async function quiesce() {
     }
 
     // 模块可选声明的优雅退出钩子（经 registry 动态取，用 ?. 调用）：
-    //   runner 之外自己起子进程、且不被 activeTaskIds() 看见的模块，靠它主动回收。
-    //   当前 6 个模块都不需要（它们的行为都经 runner），保留该能力供将来使用。
     for (const [id, def] of registry) {
       if (!def || typeof def.shutdown !== 'function') continue;
       try { def.shutdown(); } catch (err) { log(`模块 ${id} 优雅退出钩子失败（继续退出）：`, err && err.message); }
@@ -817,8 +650,6 @@ async function quiesce() {
     if (ids.length) await waitForIdle(GRACEFUL_WAIT_MS);
 
     // 等满上限仍未空闲，**或**仍有任何存活子进程（含 runner 看不见的搜索会话）→ 整组 SIGKILL 补一刀。
-    // 不能只依赖 exec 内部那个「SIGTERM→3s→SIGKILL」兜底定时器：它带 unref，
-    // 而 process.exit 会直接把它连同其它未触发的定时器一起丢掉，忽略 SIGTERM 的子进程就变成孤儿。
     if (runner.isBusy() || hasLiveChildren()) {
       const n = runner.forceKill();
       log(`仍有子进程未结束，已强杀 ${n} 个`);
@@ -843,21 +674,11 @@ function finishExit(exitCode) {
   if (server) {
     server.close(() => done());
     // 兜底定时器刻意**不 unref**：unref 过的定时器在事件循环空转时不会触发，
-    // 进程会以默认码 0 自然退出，退出码就丢了（uncaughtException 想报 1）。
-    // 它由 done() 清理，最长只多等 1.5s。
     fallback = setTimeout(done, 1500);
   } else done();
 }
 
-/**
- * 受控重启：静默当前进程 → 删掉自己的运行态 → 拉起一个 detached 的新服务 → 退出。
- *
- * ★ 顺序很关键：
- *   1) 先 quiesce（取消任务 / 关 SSE），再 `server.close()` 并**等它回调**：必须先把 18080 让出来，
- *      否则新进程 listen 会撞 EADDRINUSE 顺延到 18081，用户的地址/书签就全对不上了；
- *   2) 新进程经 exec.spawnDetached（不登记 LIVE_CHILDREN，否则会被我们随后的整组强杀带走）；
- *   3) 起不来时不静默退出：日志写清「请手动双击 app/MacKit.command」，并以非 0 码退出。
- */
+// 受控重启：静默当前进程 → 删掉自己的运行态 → 拉起一个 detached 的新服务 → 退出。
 async function restartService(reason = '手动') {
   restarting = true;
   log(`开始重启服务（${reason}）…`);
@@ -889,8 +710,6 @@ async function restartService(reason = '手动') {
     log('拉起新服务进程失败：', err && err.message);
   }
   if (!pid) {
-    // ★ 此刻监听套接字已经关掉了（上面 server.close 过），继续跑等于「进程活着但界面永远连不上」。
-    //   明确退出并给出人工恢复指令，好过静默挂死（2026-09-21 实测到的失败模式）。
     log('重启失败：未能启动新的服务进程。请手动双击 app/MacKit.command 重新打开 MacKit');
     process.exit(1);
   }
@@ -898,7 +717,7 @@ async function restartService(reason = '手动') {
   process.exit(0);
 }
 
-// ------------------------------ 启动 ------------------------------
+// 启动
 async function main() {
   paths.ensureDirs();
   removeRuntime(); // 清理上一次可能残留的运行态
@@ -939,7 +758,6 @@ async function main() {
 
   server.listen(port, paths.LOOPBACK);
 
-  // ★ 后端代码换新后自动重启（空闲时）：用户改完代码 / 更新完 MacKit 不必再手动重启，
   //   详见 scheduleAutoRestart 的注释。有任务在跑时会一直等到空闲。
   scheduleAutoRestart();
 }
@@ -948,8 +766,6 @@ process.on('SIGINT', () => { gracefulShutdown('SIGINT'); });
 process.on('SIGTERM', () => { gracefulShutdown('SIGTERM'); });
 process.on('exit', () => { removeRuntime(); });
 // 未捕获异常后进程状态已不可信（可能已丢状态、句柄泄漏、半截写盘）。
-// 只记日志继续跑 = 让服务带病运行，用户看到的是「时好时坏」而不是明确失败。
-// 按 Node 官方建议收敛为「记录 + 回收子进程 + 以非 0 码退出」。
 process.on('uncaughtException', (err) => {
   log('未捕获异常，服务即将退出：', err && err.stack ? err.stack : err);
   gracefulShutdown('uncaughtException', 1);

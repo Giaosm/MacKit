@@ -1,34 +1,14 @@
-/**
- * MacKit · 持久化层
- *
- *   - ~/.brewgo_config 里只剩镜像源（MIRROR）还被读取；端口字段 2026-11-30 移除。
- *     ★ 写回采用「原地更新变更键」，保留所有注释与未知键（不整文件重写）。
- *   - ~/.mackit/ 下：任务缓存、WebDAV 凭据（webdav.json）、日志与历史。
- *     （原 config.json 只存 Homebrew 相关开关，随 Homebrew 模块一起删除。）
- *   - 两套保留策略互相独立：任务日志（50 任务 / 30 天）、任务历史（最近 10 次 / 30 天）。
- *     （2026-09-16 起自动备份已全部移除：集中备份与 Rime 原地备份删除；
- *      配置迁移的唯一入口是「备份中心」的 WebDAV 备份，见 lib/backup.js。）
- *
- * 本文件只使用 node:fs / node:path，不引入 child_process，也不引入 exec.js（避免循环依赖）；
- * 因此错误码以字面量给出（取值与 exec.js 的 ERR 一致），统一经 paths.mkCodedError 构造。
- */
+// MacKit · 持久化层
 
 import fs from 'node:fs';
 import path from 'node:path';
 import * as paths from './paths.js';
-const MIRROR_IDS = Object.freeze(['official', 'tuna', 'ustc', 'aliyun', 'tencent']);
-/**
- * 自定义 MIRROR 值（枚举外，如自建镜像 / 带路径的 URL）的合法字符集。
- * 该值会被原样写进 `MIRROR=<值>`，因此**必须**拒绝换行、`#` 与空白，避免注入新行或注释掉后续配置。
- */
-const MIRROR_VALUE_RE = /^[A-Za-z0-9_.:/@?&=%+-]{1,256}$/;
-
 const LOG_KEEP_TASKS = 50;
 const LOG_KEEP_DAYS = 30;
 /** 任务历史保留条数（用户要求：侧边栏「任务历史」最多只留最近 10 次） */
 const HISTORY_KEEP = 10;
 
-// ---------------------------- 通用工具 ----------------------------
+// 通用工具
 function safeStat(p) { try { return fs.statSync(p); } catch { return null; } }
 const readTextSafe = paths.readTextSafe;
 function readJsonSafe(p, fallback) {
@@ -36,18 +16,10 @@ function readJsonSafe(p, fallback) {
   if (text === null) return fallback;
   try { return JSON.parse(text); } catch { return fallback; }
 }
-/**
- * 原子写 JSON：先写同目录临时文件，再 rename 覆盖。
- * 直接覆盖写若在中途崩溃（断电 / 被 kill）会留下半截 JSON —— 而这里写的是配置、
- * WebDAV 凭据与任务历史，宁可多一次 rename 也不要写出坏文件。
- * 临时文件用 `.tmp` 后缀，不会被 listFiles(dir, '.json') 扫进来。
- */
+// 原子写 JSON：先写同目录临时文件，再 rename 覆盖。
 function writeJsonSafe(p, obj) {
   const tmp = `${p}.tmp`;
   const text = JSON.stringify(obj, null, 2);
-  // ★ 一律 0600：这里写的包含 WebDAV 凭据、备份信封、redact 前的历史与日志。
-  //   `writeFileSync` 的 mode 只在**新建**时生效，历史遗留的 0644 临时文件不会被改，
-  //   所以再补一次 chmod（失败不致命：目录本身是 0700）。
   const write = (target) => {
     fs.writeFileSync(target, text, { encoding: 'utf8', mode: 0o600 });
     try { fs.chmodSync(target, 0o600); } catch { /* 权限设置失败不致命 */ }
@@ -58,9 +30,6 @@ function writeJsonSafe(p, obj) {
     try {
       fs.renameSync(tmp, p); // 同目录内 rename 是原子的（首选路径）
     } catch (err) {
-      // 实测：脱离终端的常驻进程在这台 macOS 上 rename 会被拒（EPERM，疑似
-      // provenance/TCC 策略），但原地覆盖写允许 —— 降级为直接写目标文件。
-      // 代价只是丢失「中途崩溃不留半截文件」的原子性保证，可接受。
       if (err && err.code === 'EPERM') {
         write(p);
         try { fs.rmSync(tmp, { force: true }); } catch { /* 已降级，tmp 仅是多余副本 */ }
@@ -74,11 +43,7 @@ function writeJsonSafe(p, obj) {
     throw paths.mkCodedError('IO_ERROR', '写入 JSON 文件失败', `${p}: ${err && err.message}`);
   }
 }
-/**
- * 列出目录下的文件（跳过点文件与 .tmp 临时文件）。
- * @param {string} dir 目录
- * @param {string|null} ext 扩展名过滤（如 '.json'），null 表示不过滤
- */
+// 列出目录下的文件（跳过点文件与 .tmp 临时文件）。
 function listFiles(dir, ext) {
   try {
     return fs.readdirSync(dir)
@@ -88,128 +53,7 @@ function listFiles(dir, ext) {
   } catch { return []; }
 }
 
-/**
-
-// ---------------------- ~/.brewgo_config（事实源，格式不变） ----------------------
-
-/**
- * 去掉值后面的行尾注释（`7897 # http` → `7897`）。
- * 与 writeBrewgo 的 trailingComment 配对：写入时保留注释，读取时必须能跳过它，
- * 否则 MacKit 自己写出来的 `PORT=7897 # http` 会解析失败并静默回落默认值。
- */
-function stripValueComment(v) {
-  const s = String(v == null ? '' : v);
-  const i = s.indexOf('#');
-  return (i < 0 ? s : s.slice(0, i)).trim();
-}
-
-/**
- * 读取 brewgo 配置（容错：跳过空行与注释、MIRROR 须在枚举内）。
- * ★ 2026-11-30 起只认 MIRROR：`PROXY_HTTP_PORT` / `PROXY_SOCKS5_PORT` 不再被读取（出网由系统层
- *   TUN 分流），文件里若还留着这两行会被忽略，下一次 writeBrewgo 顺手删掉。
- */
-export function readBrewgo() {
-  const result = { mirror: 'official', mirrorRaw: null, hadMirrorKey: false, exists: false };
-  const text = readTextSafe(paths.BREWGO_CONFIG);
-  if (text === null) return result;
-  result.exists = true;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === '' || line.startsWith('#')) continue;
-    const eq = line.indexOf('=');
-    if (eq < 0) continue;
-    const key = line.slice(0, eq).trim();
-    const value = stripValueComment(line.slice(eq + 1));
-    if (key === 'MIRROR') {
-      result.hadMirrorKey = true;
-      // 原值一并带出：枚举外的自定义镜像（如自建源）不再被静默丢弃 —— 保存端口时
-      // 若调用方没显式给 mirror，writeBrewgo 会原样保留那一行（见 writeBrewgo 注释）。
-      result.mirrorRaw = value;
-      if (MIRROR_IDS.includes(value)) result.mirror = value;
-    }
-  }
-  return result;
-}
-
-/**
- * 校验并归一化 brewgo 写入值。
- * `mirror` 缺省（undefined）= **本次不改写 MIRROR 行**；只有界面上显式选了镜像才传值。
- *
- * 2026-09-21 增补 `mirrorRaw`：枚举外的自定义镜像值（自建源 / URL）无法用 `mirror` 表达，
- * 于是「备份 → 恢复」只能回落 official，把对端机器上自定义的 MIRROR 覆盖掉。
- * mirrorRaw 是「用户显式给出的原值」，仅在**通过安全字符校验**时生效，优先级高于 mirror。
- */
-function normalizeBrewgoInput(v) {
-  const raw = typeof v.mirrorRaw === 'string' ? v.mirrorRaw.trim() : '';
-  // 防注入：这个值会被原样写进 `MIRROR=<值>` 行，因此禁止换行 / # / 空白，
-  // 只放行 URL / 主机名 / 常见路径字符。
-  const rawOk = raw.length > 0 && raw.length <= 256 && MIRROR_VALUE_RE.test(raw);
-  const mirror = rawOk ? raw : (MIRROR_IDS.includes(v.mirror) ? v.mirror : null);
-  return { mirror };
-}
-
-/**
- * 取出 `KEY=值 # 注释` 里的行尾注释（含前导空格）；没有则返回空串。
- * 用于原地改值时保留用户写的注释（值只可能是镜像 id / 自定义源，不会含 #）。
- */
-function trailingComment(rest) {
-  const i = String(rest || '').indexOf('#');
-  return i < 0 ? '' : ` ${String(rest).slice(i).trim()}`;
-}
-
-/** 已废弃、下次写入时顺手清掉的键（2026-11-30：端口不再被任何代码读取）。 */
-const DEAD_KEYS = new Set(['PROXY_HTTP_PORT', 'PROXY_SOCKS5_PORT']);
-
-/**
- * 原地更新 ~/.brewgo_config：逐行扫描命中键原地改值，MIRROR 不存在则追加到末尾；
- * 保留所有注释行与未知键，只删 DEAD_KEYS（历史遗留的端口两行）。
- */
-export function writeBrewgo(v) {
-  const { mirror } = normalizeBrewgoInput(v);
-  paths.ensureDirs();
-  const target = paths.BREWGO_CONFIG;
-  const existing = readTextSafe(target);
-
-  const wants = new Map();
-  if (mirror) wants.set('MIRROR', mirror);   // 缺省时不动 MIRROR 行
-  const foundKeys = new Set();
-
-  let lines;
-  if (existing === null) {
-    lines = ['# BrewGo 配置文件'];
-  } else {
-    lines = existing.split(/\r?\n/);
-    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  }
-
-  const out = [];
-  for (const line of lines) {
-    const m = /^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
-    if (m && DEAD_KEYS.has(m[2])) continue;   // 端口行：读都没人读，写回去只会误导
-    if (m && wants.has(m[2])) {
-      // 只换值，行尾注释原样保留（此前整行重写会把 `MIRROR=xx # 注释` 的注释吞掉）
-      out.push(`${m[2]}=${wants.get(m[2])}${trailingComment(m[3])}`);
-      foundKeys.add(m[2]);
-    } else {
-      out.push(line);
-    }
-  }
-  for (const [key, val] of wants) {
-    if (!foundKeys.has(key)) out.push(`${key}=${val}`);
-  }
-
-  try {
-    fs.writeFileSync(target, out.join('\n') + '\n', 'utf8');
-  } catch (err) {
-    throw paths.mkCodedError('IO_ERROR', '写入 ~/.brewgo_config 失败', String(err && err.message));
-  }
-  return { mirror };
-}
-
-// --------------------------- ~/.mackit/webdav.json ---------------------------
-//
-// WebDAV 备份凭据独立存放（不放任何通用配置文件）：文件权限 600、密码明文
-// （与既有备份信封含明文 Token 的立场一致，用户已确认）。
+// ~/.mackit/webdav.json
 
 const WEBDAV_DEFAULTS = Object.freeze({ url: '', username: '', password: '', allowInsecureTLS: false, version: 1 });
 
@@ -225,17 +69,7 @@ export function readWebdav() {
   };
 }
 
-/**
- * 去掉 URL 里内嵌的 userinfo（`https://user:pass@host/dav` → `https://host/dav`）。
- *
- * ★ 为什么要在读的时候就剥掉：WebDAV 认证走独立的用户名/密码字段，URL 里的 userinfo
- *   **根本不参与认证**（lib/webdav.js 发请求只取 hostname/port/pathname），但 backup.js
- *   会把整个 url 打进任务日志、publicWebdav() 还会把它回填到设置弹窗 —— 等于把密码
- *   明文写进 ~/.mackit/logs/*.log 并显示在界面上。写入口（lib/webdav.js 的 parseDavUrl
- *   与 /api/webdav/config）会直接拒绝这种写法并提示填到密码栏；这里是对历史遗留值的兜底。
- * @param {string} raw
- * @returns {string}
- */
+// 去掉 URL 里内嵌的 userinfo（`https://user:pass@host/dav` → `https://host/dav`）。
 function stripUrlCredentials(raw) {
   const s = String(raw || '');
   if (!s.includes('@')) return s;
@@ -248,11 +82,7 @@ function stripUrlCredentials(raw) {
   } catch { return s; }
 }
 
-/**
- * 局部更新 WebDAV 配置并写盘（写后 chmod 600）。
- * `password` 字段**缺省 = 不修改**（前端留空表示保持原密码）；显式传入（含空串）才覆盖。
- * @returns {{url:string,username:string,password:string,allowInsecureTLS:boolean,version:number}}
- */
+// 局部更新 WebDAV 配置并写盘（写后 chmod 600）。
 export function writeWebdav(patch = {}) {
   paths.ensureDirs();
   const cur = readWebdav();
@@ -269,10 +99,7 @@ export function writeWebdav(patch = {}) {
   return next;
 }
 
-/**
- * 脱敏的 WebDAV 配置（供 API 下发）——**永不含 password**。
- * @returns {{url:string,username:string,hasPassword:boolean,allowInsecureTLS:boolean}}
- */
+// 脱敏的 WebDAV 配置（供 API 下发）——**永不含 password**。
 export function publicWebdav() {
   const c = readWebdav();
   return {
@@ -283,7 +110,7 @@ export function publicWebdav() {
   };
 }
 
-// --------------------------- 日志（落盘）+ 历史 ---------------------------
+// 日志（落盘）+ 历史
 
 export function logFilePath(taskId) { return path.join(paths.LOGS_DIR, `${taskId}.log`); }
 
@@ -294,9 +121,6 @@ export function appendLog(taskId, line) {
   // mode 只在**创建**时生效：日志里可能含 WebDAV 地址、包名、本机路径，
   // 与 config.json / webdav.json / history 同口径收紧到仅本人可读。
   const opts = { encoding: 'utf8', mode: 0o600 };
-  // ★ 此处不再逐行 paths.ensureDirs()：一次 brew upgrade 会打上千行日志，而 ensureDirs
-  //   每次要发 4 条 mkdirSync —— 纯白白的系统调用。目录在进程启动时已建好，只有在被外部
-  //   删掉（用户清理 ~/.mackit）时才补建一次重试。
   try {
     fs.appendFileSync(file, text, opts);
     return;
@@ -328,26 +152,10 @@ export function readLog(taskId) {
 
 function historyFilePath(taskId) { return path.join(paths.HISTORY_DIR, `${taskId}.json`); }
 
-/**
- * 敏感参数键：绝不落盘、也绝不出现在对外快照里。
- *
- * 任务历史是**明文 JSON**，而这些 params 携带凭据：
- *   - token    ← 系统初始化「GitHub 凭据」
- *   - password ← WebDAV 配置
- *   - payload  ← 备份信封（内含明文 GitHub Token 与 Rime 配置原文）
- *   - changes  ← 系统初始化「Git 全局配置」的变更表；http.proxy / https.proxy 常见
- *                `http://user:pass@host:port` 形态（2026-09-25 加入）
- */
+// 敏感参数键：绝不落盘、也绝不出现在对外快照里。
 const REDACTED_PARAM_KEYS = Object.freeze(['token', 'password', 'secret', 'payload', 'changes']);
 
-/**
- * 任务参数脱敏：敏感键替换为占位符，其余键原样保留。
- *
- * 与 publicWebdav() 同属「对外投影」职责，两个必经之处：
- *   1) writeHistory   —— 落盘前（历史文件是明文 JSON）
- *   2) snapshotTask   —— 任何对外快照（emit / getTask / listTasks）之前
- * 内存里的 rec.task.params 保持原样，执行步骤照旧拿得到真实值（见 runner.makeBaseCtx）。
- */
+// 任务参数脱敏：敏感键替换为占位符，其余键原样保留。
 export function redactParams(params) {
   if (!params || typeof params !== 'object') return params;
   let hit = false;
@@ -358,18 +166,11 @@ export function redactParams(params) {
   return hit ? safe : params;
 }
 
-/**
- * 写入任务历史（完整 Task），并立即按「最近 HISTORY_KEEP 次」裁剪。
- *
- * 与 backup() 的 D1 修复同因：保留策略只有在真正的写入路径上执行才会生效。
- * 任务历史若不在这里裁剪，~/.mackit/history 会随使用次数无限增长。
- */
 export function writeHistory(task) {
   if (!task || typeof task.id !== 'string') return;
   paths.ensureDirs();
   const file = historyFilePath(task.id);
   writeJsonSafe(file, { ...task, params: redactParams(task.params) });
-  // 与 config.json / webdav.json 同口径：历史里可能含 paths、包名等本机信息，收紧到仅本人可读。
   try { fs.chmodSync(file, 0o600); } catch { /* 权限设置失败不致命 */ }
   try { pruneHistory(); } catch { /* 保留策略失败不影响历史本身 */ }
 }
@@ -401,10 +202,7 @@ export function readHistory(taskId) {
   return t && typeof t === 'object' ? t : null;
 }
 
-/**
- * 保留策略：任务日志「最近 50 个任务 或 30 天，先到者为准」。
- * ★ 只扫日志目录：历史由 writeHistory 自己收尾（那里会调 pruneHistory）。
- */
+// 保留策略：任务日志「最近 50 个任务 或 30 天，先到者为准」。
 export function pruneLogs() {
   pruneByPolicy(paths.LOGS_DIR, '.log', LOG_KEEP_TASKS);
 }
@@ -436,7 +234,7 @@ function pruneByPolicy(dir, ext, keepCount = LOG_KEEP_TASKS) {
   }
 }
 
-// -------------------------------- 缓存 --------------------------------
+// 缓存
 function cachePath(key) {
   const safe = String(key).replace(/[^A-Za-z0-9_.-]/g, '_');
   return path.join(paths.CACHE_DIR, `${safe}.json`);

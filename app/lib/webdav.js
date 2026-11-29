@@ -1,32 +1,9 @@
-/**
- * MacKit · 零依赖 WebDAV 客户端
- *
- * 用 `node:http` / `node:https` 手写 WebDAV 客户端，
- * 覆盖 PROPFIND（列目录）/ PUT（上传）/ GET（下载）/ MKCOL（建目录）/ DELETE（删除），
- * 内部辅以一组**纯函数**负责 URL 归一化 / XML 解析 / 文件名与日期处理。
- *
- * 红线（本模块自行守住，调用方无需关心）：
- *   - 本模块是**纯网络模块**：只 import `node:http` / `node:https` 与 `./exec.js`（取错误载体）。
- *     绝不引入子进程相关模块、绝不 spawn、绝不出现 shell 相关字段。
- *   - 绝不打印任何内容（无 `console.*`）——请求头可能带 Basic 凭据。
- *   - 凭据只经请求头 `Authorization` 传递，绝不出现在 URL 中。
- *
- * 设计要点：
- *   - `request()`：通用封装，支持超时（`req.setTimeout`）与 AbortSignal 取消（`req.destroy`）。
- *   - 错误统一抛 {@link AppError}，code 见 {@link DAV_ERR}（复用 exec.ERR.NET_UNREACHABLE /
- *     TIMEOUT / CANCELLED）。
- *   - `parsePropfind()`：纯正则解析，兼容 `<D:response>` / `<d:response>` / `<ns0:response>` /
- *     `<response>` 四种命名空间写法；解析不到任何条目时返回 `[]`（不抛错）。
- */
+// MacKit · 零依赖 WebDAV 客户端
 
 import http from 'node:http';
 import https from 'node:https';
 import { AppError, ERR } from './exec.js';
 
-// ---------------------------------------------------------------------------
-// 错误码（server.js 同步补 statusForCode）
-// ---------------------------------------------------------------------------
-/** WebDAV 专属错误码。 */
 export const DAV_ERR = Object.freeze({
   CONFIG: 'WEBDAV_CONFIG',           // 未配置 url
   AUTH: 'WEBDAV_AUTH',               // 401
@@ -40,10 +17,6 @@ export const DAV_ERR = Object.freeze({
   NAME: 'WEBDAV_NAME',               // 文件名不合法（守卫拦截）
 });
 
-// ---------------------------------------------------------------------------
-// 常量
-// ---------------------------------------------------------------------------
-/** MacKit 在 WebDAV 根下的固定子集合名。 */
 const REMOTE_FOLDER = 'MacKit';
 
 /** 备份文件名精确正则（删除 / 恢复前必经守卫）。 */
@@ -60,25 +33,10 @@ const PROPFIND_BODY =
 const DEFAULT_TIMEOUT = 20_000;
 /** 传输类请求（PUT / GET）默认超时（ms）。 */
 const TRANSFER_TIMEOUT = 120_000;
-/**
- * 传输体上限（32MB），**上传与下载必须同一个数**。
- *
- * ★ 2026-09-21 修复：原来只有一个 8MB 的下载上限（旧名 MAX_BODY），上传（PUT）却没有任何限制。
- *   于是超过 8MB 的备份能顺利传上去，恢复时却被下载侧以「服务器返回内容过大」拒收 ——
- *   备份写出去却永远读不回来。方向和大小任一不对称都会制造这种死数据，故上传/下载共用本常量。
- */
+// 传输体上限（32MB），**上传与下载必须同一个数**。
 const MAX_DAV_BODY = 32 * 1024 * 1024;
 
-// ===========================================================================
-// 纯函数
-// ===========================================================================
-
-/**
- * 构造 HTTP Basic 认证头（纯函数）。
- * @param {string} [username]
- * @param {string} [password]
- * @returns {string|null} 无凭据返回 null（匿名：不发 Authorization）
- */
+// 构造 HTTP Basic 认证头（纯函数）。
 function buildBasicAuth(username, password) {
   const u = username == null ? '' : String(username);
   const p = password == null ? '' : String(password);
@@ -88,12 +46,7 @@ function buildBasicAuth(username, password) {
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 
-/**
- * 生成本地时间戳备份文件名：`mackit-backup-YYYYMMDD-HHMMSS.json`（本地时间，
- * 与 `BACKUP_NAME_RE` / `parseBackupName` 互相约束）。
- * @param {Date} [date=new Date()]
- * @returns {string}
- */
+// 生成本地时间戳备份文件名：`mackit-backup-YYYYMMDD-HHMMSS.json`（本地时间，
 export function buildBackupName(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date);
   const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`
@@ -101,20 +54,12 @@ export function buildBackupName(date = new Date()) {
   return `mackit-backup-${stamp}.json`;
 }
 
-/**
- * 是否为 MacKit 标准备份文件名（严格守卫：拒不合法名）。
- * @param {unknown} name
- * @returns {boolean}
- */
+// 是否为 MacKit 标准备份文件名（严格守卫：拒不合法名）。
 export function isAllowedBackupName(name) {
   return typeof name === 'string' && BACKUP_NAME_RE.test(name);
 }
 
-/**
- * 解析备份文件名内嵌的本地时间。
- * @param {unknown} name
- * @returns {{ts:number}|null} 非法名 → null
- */
+// 解析备份文件名内嵌的本地时间。
 function parseBackupName(name) {
   if (!isAllowedBackupName(name)) return null;
   const m = /^mackit-backup-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.json$/.exec(name);
@@ -124,25 +69,13 @@ function parseBackupName(name) {
   return Number.isFinite(ts) ? { ts } : null;
 }
 
-/**
- * 保证字符串以 `/` 结尾。
- * @param {string} u
- * @returns {string}
- */
+// 保证字符串以 `/` 结尾。
 function ensureTrailingSlash(u) {
   const s = String(u == null ? '' : u);
   return s.endsWith('/') ? s : s + '/';
 }
 
-/**
- * URL 里是否内嵌了 userinfo（形如 `https://user:pass@host/`）。
- *
- * 这些凭据在本模块**不会被使用**（request() 只取 hostname / port / pathname，
- * 认证一律走 Authorization 头），但 backup.js 会把整个 url 打进任务日志、
- * publicWebdav() 还会把它回填到设置弹窗 —— 所以写入口要直接拒绝。
- * @param {unknown} raw
- * @returns {boolean}
- */
+// URL 里是否内嵌了 userinfo（形如 `https://user:pass@host/`）。
 export function urlHasCredentials(raw) {
   const s = String(raw == null ? '' : raw).trim();
   if (!s.includes('@')) return false;
@@ -152,18 +85,7 @@ export function urlHasCredentials(raw) {
   } catch { return false; }
 }
 
-/**
- * 把用户填写的 WebDAV 地址解析为绝对 URL（纯函数）。
- *
- * 为什么必须包一层：`new URL()` 对非法输入抛的是裸 `TypeError`（无 `code`），
- * 而 server.js 的 `statusForCode()` 只认已知错误码 → 会退化成 **500「服务器内部错误」**，
- * 用户看到的是「服务崩了」而不是「地址填错了」。这里统一转成 WEBDAV_CONFIG（→ 400）。
- *
- * @param {unknown} raw 用户填写的地址
- * @param {string} [label] 出错提示里的对象名
- * @returns {URL} 解析成功的绝对 URL
- * @throws {AppError} code = WEBDAV_CONFIG
- */
+// 把用户填写的 WebDAV 地址解析为绝对 URL（纯函数）。
 function parseDavUrl(raw, label = 'WebDAV 地址') {
   const s = String(raw == null ? '' : raw).trim();
   if (!s) throw new AppError(DAV_ERR.CONFIG, `请先填写${label}`);
@@ -180,9 +102,6 @@ function parseDavUrl(raw, label = 'WebDAV 地址') {
     throw new AppError(DAV_ERR.CONFIG, `${label}里不要写账号密码`,
       '请把它们填到「用户名」/「密码」栏：URL 里的 userinfo 不参与认证，还会被写进任务日志');
   }
-  // ★ 拒绝查询串 / 片段（2026-09-25 修）：字符串拼接时 `https://host/dav/base?token=abc`
-  //   会被拼成 `.../base?token=abc/MacKit/` —— 文件夹名落进 query，实际 pathname 只有
-  //   `/dav/base`，PUT / PROPFIND 必然打错资源，而报错信息完全看不出原因。
   if (u.search || u.hash) {
     throw new AppError(DAV_ERR.CONFIG, `${label}不要带查询串或 # 片段`,
       '请只填到目录为止（例如 https://nas.local/dav/MacKit）');
@@ -193,22 +112,12 @@ function parseDavUrl(raw, label = 'WebDAV 地址') {
 /** 校验一个用户填写的 WebDAV 地址（**写入口**用；不合法抛 DAV_ERR.CONFIG）。 */
 export function validateDavUrl(raw) { parseDavUrl(raw); }
 
-/**
- * 在 base 末尾拼接一个已百分号编码的路径段。
- * @param {string} base
- * @param {string} name
- * @returns {string}
- */
+// 在 base 末尾拼接一个已百分号编码的路径段。
 function joinUrl(base, name) {
   return ensureTrailingSlash(base) + encodeURIComponent(name);
 }
 
-/**
- * 把 PROPFIND 返回的 href 归一化为绝对 URL（纯函数）。
- * @param {string} href
- * @param {string} baseUrl
- * @returns {string|null}
- */
+// 把 PROPFIND 返回的 href 归一化为绝对 URL（纯函数）。
 function resolveHref(href, baseUrl) {
   const raw = String(href || '').trim();
   if (raw === '') return null;
@@ -220,11 +129,7 @@ function resolveHref(href, baseUrl) {
   } catch { return null; }
 }
 
-/**
- * 解析 RFC1123 日期（WebDAV getlastmodified）。
- * @param {string} s
- * @returns {number|null} 毫秒时间戳 / null
- */
+// 解析 RFC1123 日期（WebDAV getlastmodified）。
 function parseDavHttpDate(s) {
   const t = new Date(String(s == null ? '' : s)).getTime();
   return Number.isFinite(t) ? t : null;
@@ -257,12 +162,7 @@ function stripCdata(s) {
   return m ? m[1] : v;
 }
 
-/**
- * 取块的某个子元素文本（局部名匹配 + 前缀反引用，兼容带/不带命名空间前缀）。
- * @param {string} block
- * @param {string} local 局部名（如 'href' / 'response'）
- * @returns {string|null} 有开闭标签 → 内文；自闭合 → 空串；不存在 → null
- */
+// 取块的某个子元素文本（局部名匹配 + 前缀反引用，兼容带/不带命名空间前缀）。
 function pick(block, local) {
   const m = new RegExp(
     `<((?:[\\w.-]+:)?)${local}\\b[^>]*>([\\s\\S]*?)<\\/\\1${local}\\s*>`, 'i').exec(block);
@@ -291,17 +191,7 @@ function isCollection(block) {
   return /<\S*collection\b/i.test(rt);
 }
 
-/**
- * 解析 PROPFIND 的 207 Multi-Status 响应体（纯正则，不引 XML 库）。
- *
- * 兼容 `<D:response>` / `<d:response>` / `<ns0:response>` / `<response>`；
- * 只保留 `mackit-backup-YYYYMMDD-HHMMSS.json` 形态的文件条目，按 lastModified 倒序；
- * XML 为空 / 不含任何 `<response>`（如 404 的 HTML 页面）→ 返回 `[]`（不抛错）。
- *
- * @param {string} xml
- * @param {string} baseUrl 请求目录的绝对 URL
- * @returns {Array<{name:string,url:string,lastModified:number|null,size:number|null}>}
- */
+// 解析 PROPFIND 的 207 Multi-Status 响应体（纯正则，不引 XML 库）。
 function parsePropfind(xml, baseUrl) {
   const body = preprocess(xml);
   const base = String(baseUrl == null ? '' : baseUrl);
@@ -351,10 +241,6 @@ function parsePropfind(xml, baseUrl) {
   return out;
 }
 
-// ===========================================================================
-// 网络层
-// ===========================================================================
-
 /** 证书类错误码集合。 */
 const TLS_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -364,11 +250,7 @@ const TLS_CODES = new Set([
   'ERR_TLS_CERT_ALTNAME_INVALID',
 ]);
 
-/**
- * 把底层网络异常分类为带语义错误码的 AppError。
- * @param {unknown} err
- * @returns {import('./exec.js').AppError}
- */
+// 把底层网络异常分类为带语义错误码的 AppError。
 function classifyError(err) {
   if (err instanceof AppError) return err;
   const code = err && err.code ? String(err.code) : '';
@@ -396,12 +278,7 @@ function classifyError(err) {
   return new AppError(ERR.NET_UNREACHABLE, `网络请求失败：${msg}`, code || undefined);
 }
 
-/**
- * 把 HTTP 非成功状态映射为带语义错误码的 AppError。
- * @param {number} status
- * @param {{body?:Buffer}} res
- * @returns {import('./exec.js').AppError}
- */
+// 把 HTTP 非成功状态映射为带语义错误码的 AppError。
 function httpError(status, res) {
   const detail = res && res.body ? res.body.toString('utf8').slice(0, 300).trim() : '';
   switch (status) {
@@ -421,15 +298,7 @@ function assertOk(res, okCodes) {
   throw httpError(res.status, res);
 }
 
-/**
- * 通用 HTTP(S) 请求封装（PROPFIND / PUT / GET / MKCOL / DELETE 共用）。
- *
- * @param {string} url 已归一化的绝对 URL
- * @param {{method?:string, headers?:Record<string,string>, body?:string|Buffer,
- *          signal?:AbortSignal, timeoutMs?:number,
- *          username?:string, password?:string, allowInsecureTLS?:boolean}} [opts]
- * @returns {Promise<{status:number, headers:object, body:Buffer}>}
- */
+// 通用 HTTP(S) 请求封装（PROPFIND / PUT / GET / MKCOL / DELETE 共用）。
 function request(url, opts = {}) {
   return new Promise((resolve, reject) => {
     let u;
@@ -458,8 +327,6 @@ function request(url, opts = {}) {
     let settled = false;
     let req = null;
 
-    // 超时由下面 req.setTimeout 的 socket 级超时承担；这里此前还有一个从未被赋值的
-    // `timer` 与 clearTimeout 分支，属死代码，2026-09-19 删除。
     const cleanup = () => {
       if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
     };
@@ -535,25 +402,15 @@ function cfgAuth(cfg, opts) {
   };
 }
 
-/**
- * 计算远程集合的绝对 URL：`ensureTrailingSlash(url) + 'MacKit/'`。
- * @param {{url?:string}} cfg
- * @returns {string}
- */
+// 计算远程集合的绝对 URL：`ensureTrailingSlash(url) + 'MacKit/'`。
 export function remoteDirUrl(cfg) {
   const base = String(cfg && cfg.url ? cfg.url : '').trim();
   if (!base) throw new AppError(DAV_ERR.CONFIG, '请先在「WebDAV 设置」中填写服务器地址');
-  // ★ 用 origin + pathname 重建（2026-09-25 修）：直接字符串拼接时，带 query 的地址会把
-  //   目录名拼进查询串（见 parseDavUrl 的注释）；而 ensureCollection 用的是 origin+pathname，
-  //   两处口径不一致会互相打架。这里与它对齐。
   const u = parseDavUrl(base);
   return ensureTrailingSlash(`${u.origin}${u.pathname}`) + REMOTE_FOLDER + '/';
 }
 
-/**
- * 对同一目录发一次 PROPFIND（`depth` 为 '0' 探连接 / '1' 列目录）。
- * 两处此前是逐字重复的请求块（只差 Depth 一行），2026-09-19 收敛到这里。
- */
+// 对同一目录发一次 PROPFIND（`depth` 为 '0' 探连接 / '1' 列目录）。
 function propfind(dirUrl, depth, cfg, opts = {}) {
   return request(dirUrl, {
     method: 'PROPFIND',
@@ -568,12 +425,7 @@ function propfind(dirUrl, depth, cfg, opts = {}) {
   });
 }
 
-/**
- * 探测远程目录是否可访问（PROPFIND Depth:0）。
- * @param {{url?:string}} cfg
- * @param {{signal?:AbortSignal, timeoutMs?:number}} [opts]
- * @returns {Promise<{ok:true}>}
- */
+// 探测远程目录是否可访问（PROPFIND Depth:0）。
 export async function testConnection(cfg, opts = {}) {
   const dirUrl = remoteDirUrl(cfg);
   const res = await propfind(dirUrl, '0', cfg, opts);
@@ -581,12 +433,7 @@ export async function testConnection(cfg, opts = {}) {
   return { ok: true };
 }
 
-/**
- * 列出远程备份记录。
- * @param {{url?:string}} cfg
- * @param {{signal?:AbortSignal, timeoutMs?:number}} [opts]
- * @returns {Promise<{count:number, items:Array<object>}>}
- */
+// 列出远程备份记录。
 export async function listBackups(cfg, opts = {}) {
   const dirUrl = remoteDirUrl(cfg);
   const res = await propfind(dirUrl, '1', cfg, opts);
@@ -595,14 +442,7 @@ export async function listBackups(cfg, opts = {}) {
   return { count: items.length, items };
 }
 
-/**
- * 幂等创建远程集合（MKCOL，从浅到深逐段）。
- * 201（已建）/ 200 / 204（已存在）/ 405（服务器不支持 MKCOL，视为已存在）均视为成功。
- * @param {{url?:string}} cfg
- * @param {string} dirUrl 目标集合的绝对 URL
- * @param {{signal?:AbortSignal, timeoutMs?:number}} [opts]
- * @returns {Promise<void>}
- */
+// 幂等创建远程集合（MKCOL，从浅到深逐段）。
 export async function ensureCollection(cfg, dirUrl, opts = {}) {
   // 两个地址都源自用户输入 → 统一走 parseDavUrl：非法时给 WEBDAV_CONFIG(400)，
   // 而不是让 new URL 的裸 TypeError 冒到 statusForCode 变成 500。
@@ -633,21 +473,12 @@ export async function ensureCollection(cfg, dirUrl, opts = {}) {
   }
 }
 
-/**
- * 上传备份文本（PUT）。遇 409 触发 MKCOL 兜底后重试一次。
- * @param {{url?:string}} cfg
- * @param {string} name 备份文件名（须过 isAllowedBackupName）
- * @param {string} text 备份信封（JSON 文本）
- * @param {{signal?:AbortSignal, timeoutMs?:number}} [opts]
- * @returns {Promise<{url:string}>}
- */
+// 上传备份文本（PUT）。遇 409 触发 MKCOL 兜底后重试一次。
 export async function uploadBackup(cfg, name, text, opts = {}) {
   if (!isAllowedBackupName(name)) throw new AppError(DAV_ERR.NAME, '备份文件名不合法');
   const dirUrl = remoteDirUrl(cfg);
   const fileUrl = joinUrl(dirUrl, name);
   const body = String(text);
-  // ★ 2026-09-21 修复：上传前先按 UTF-8 字节数校验，超过共享上限就直接拒绝 ——
-  //   绝不允许写出一份下载侧读不回来的备份。校验必须在发请求之前。
   const byteLength = Buffer.byteLength(body, 'utf8');
   if (byteLength > MAX_DAV_BODY) {
     const mb = (byteLength / (1024 * 1024)).toFixed(1);
@@ -669,13 +500,7 @@ export async function uploadBackup(cfg, name, text, opts = {}) {
   return { url: fileUrl };
 }
 
-/**
- * 下载备份文本（GET）。
- * @param {{url?:string}} cfg
- * @param {string} name
- * @param {{signal?:AbortSignal, timeoutMs?:number}} [opts]
- * @returns {Promise<string>}
- */
+// 下载备份文本（GET）。
 export async function downloadBackup(cfg, name, opts = {}) {
   if (!isAllowedBackupName(name)) throw new AppError(DAV_ERR.NAME, '备份文件名不合法');
   const fileUrl = joinUrl(remoteDirUrl(cfg), name);
@@ -688,13 +513,7 @@ export async function downloadBackup(cfg, name, opts = {}) {
   return res.body.toString('utf8');
 }
 
-/**
- * 删除远程备份（DELETE）。404 视为「已不存在」，不抛错。
- * @param {{url?:string}} cfg
- * @param {string} name
- * @param {{signal?:AbortSignal, timeoutMs?:number}} [opts]
- * @returns {Promise<void>}
- */
+// 删除远程备份（DELETE）。404 视为「已不存在」，不抛错。
 export async function deleteBackup(cfg, name, opts = {}) {
   if (!isAllowedBackupName(name)) throw new AppError(DAV_ERR.NAME, '备份文件名不合法');
   const fileUrl = joinUrl(remoteDirUrl(cfg), name);
