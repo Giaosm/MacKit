@@ -7,7 +7,6 @@
  * 从远程列出 / 下载 / 删除。`applyPayloadSteps` 是「把信封应用到本机」的唯一实现。
  *
  * 备份内容（全部小体量文本；词库 / 模型等大文件不打包，导入后按需重新下载）：
- *   - mackit  : MacKit 设置（autoCleanup；网络通道已移除）
  *   - brewgo  : ~/.brewgo_config（镜像源；端口字段 2026-11-30 移除）
  *   - git     : Git 全局配置（sysinit 白名单 6 键，仅记录非空值）
  *   - github  : 钥匙串 GitHub 凭据（**明文 Token**，用户已确认打入；绝不写日志）
@@ -119,7 +118,7 @@ async function collectUserDicts(ctx) {
         ctx.log('warn', `用户词典 ${name} 复制失败，本次不含该词典：${err && err.message}`);
         continue;
       }
-      const res = await exec.run(DICT_MANAGER, ['-e', name, outFile], { cwd: work, noMirror: true, timeoutMs: 180_000 });
+      const res = await exec.run(DICT_MANAGER, ['-e', name, outFile], { cwd: work, timeoutMs: 180_000 });
       if (res.code !== 0) {
         ctx.log('warn', `用户词典 ${name} 导出失败（退出码 ${res.code}），本次不含该词典：${paths.tailLines(res.stderr)}`);
         continue;
@@ -149,7 +148,6 @@ async function collectUserDicts(ctx) {
  * @returns {Promise<object>}
  */
 async function collectData(ctx) {
-  const mackit = store.readMackit();
   const brewgo = store.readBrewgo();
   const gitCfg = {};
   for (const key of GIT_KEYS) {
@@ -159,8 +157,6 @@ async function collectData(ctx) {
   // 用户词典要跑 rime_dict_manager（子进程），放在最后收集，失败只降级不中断备份
   const userDicts = await collectUserDicts(ctx);
   return {
-    // 只剩 autoCleanup（2026-11-30：网络通道 / 自动降级已随通道体系移除）
-    mackit: { autoCleanup: mackit.autoCleanup },
     // mirrorRaw 一并备份：自定义镜像（枚举外的自建源 / URL）只存在原始行里，
     // 只带枚举 mirror 的话「备份 → 恢复」会把它悄悄改写成 official。
     // 只有镜像源（端口 2026-11-30 移除：不再被任何代码读取）
@@ -264,7 +260,7 @@ async function applyUserDicts(ctx, dicts) {
       }
     }
 
-    const res = await exec.run(DICT_MANAGER, ['-i', name, txtPath], { cwd: paths.RIME_DIR, noMirror: true, timeoutMs: 300_000 });
+    const res = await exec.run(DICT_MANAGER, ['-i', name, txtPath], { cwd: paths.RIME_DIR, timeoutMs: 300_000 });
     if (res.code !== 0) {
       // 回滚：失败的恢复不能把现状弄坏。删掉可能生成了一半的新 db，把挪开的旧库放回去。
       try { fs.rmSync(dbPath, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -283,7 +279,7 @@ async function applyUserDicts(ctx, dicts) {
 }
 
 /**
- * 共享步骤生成器：把备份信封「应用到本机」的 7 步（validate / mackit / brewgo /
+ * 共享步骤生成器：把备份信封「应用到本机」的 6 步（validate / brewgo /
  * git / github / rime / deploy）。只被 `webdav_restore` 使用，是这条链路的唯一实现。
  *
  * @param {() => object} getPayload 惰性取信封（restore 场景下信封在「下载」步才就绪）
@@ -296,16 +292,6 @@ function applyPayloadSteps(getPayload) {
       run: async (ctx) => {
         const { createdAt } = validatePayload(getPayload());
         ctx.log('ok', createdAt ? `备份创建于 ${new Date(createdAt).toLocaleString()}` : '备份（无创建时间戳）');
-      },
-    },
-    {
-      id: 'mackit', title: '恢复 MacKit 设置',
-      run: async (ctx) => {
-        const { data } = validatePayload(getPayload());
-        if (!data.mackit || typeof data.mackit !== 'object') { ctx.log('info', '备份中无 MacKit 设置，跳过'); return; }
-        // writeMackit 只认已知键：旧信封里的 channel / autoFallback 会被忽略
-        store.writeMackit(data.mackit);
-        ctx.log('ok', 'MacKit 设置已恢复（自动清理缓存）');
       },
     },
     {
@@ -377,7 +363,7 @@ function applyPayloadSteps(getPayload) {
         const hasUserDict = data.rime && Array.isArray(data.rime.userDicts) && data.rime.userDicts.length > 0;
         if (!hasRime && !hasUserDict) { ctx.log('info', '无 Rime 配置变更，跳过部署'); return; }
         if (!paths.exists(paths.SQUIRREL_BIN)) { ctx.log('warn', '未找到 Squirrel，请手动重新部署（菜单栏「重新部署」）'); return; }
-        const res = await exec.run(paths.SQUIRREL_BIN, ['--reload'], { noMirror: true, timeoutMs: 60_000 });
+        const res = await exec.run(paths.SQUIRREL_BIN, ['--reload'], { timeoutMs: 60_000 });
         if (res.code === 0) ctx.log('ok', '重新部署完成');
         else ctx.log('warn', `重新部署命令返回码 ${res.code}，如未生效请手动重新部署`);
       },

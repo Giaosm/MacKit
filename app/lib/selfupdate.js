@@ -187,7 +187,7 @@ async function computeRemote() {
   let fetchError = null;
   try {
     await gitOrThrow(exec.run, '检查 MacKit 更新', ['fetch', '--prune', 'origin'], {
-      cwd: paths.REPO_DIR, noMirror: true, timeoutMs: CHECK_FETCH_TIMEOUT_MS,
+      cwd: paths.REPO_DIR, timeoutMs: CHECK_FETCH_TIMEOUT_MS,
     });
     fetchOk = true;
   } catch (err) {
@@ -288,7 +288,7 @@ function updateStep() {
 
       ctx.log('info', '执行：git fetch --prune origin');
       await gitOrThrow(ctx.exec.run, '拉取远端信息', ['fetch', '--prune', 'origin'], {
-        cwd: paths.REPO_DIR, noMirror: true, timeoutMs: UPDATE_FETCH_TIMEOUT_MS, onLine,
+        cwd: paths.REPO_DIR, timeoutMs: UPDATE_FETCH_TIMEOUT_MS, onLine,
       });
 
       const upstream = await upstreamRef(branch);
@@ -321,7 +321,7 @@ function updateStep() {
       ctx.log('info', '执行：git pull --ff-only');
       try {
         await gitOrThrow(ctx.exec.run, '更新 MacKit', ['pull', '--ff-only'], {
-          cwd: paths.REPO_DIR, noMirror: true, timeoutMs: PULL_TIMEOUT_MS, onLine,
+          cwd: paths.REPO_DIR, timeoutMs: PULL_TIMEOUT_MS, onLine,
         });
       } catch (err) {
         const detail = (err && (err.detail || err.message)) || String(err);

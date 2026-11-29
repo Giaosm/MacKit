@@ -10,7 +10,7 @@
  *   - GET  /api/webdav/backups           → 远程备份记录列表
  *   - POST /api/tasks  module=backup     action=webdav_backup|webdav_restore|webdav_delete
  *
- * 备份内容：MacKit 设置 · 代理端口/镜像 · Git 全局配置 · 钥匙串 GitHub 凭据（明文 Token）
+ * 备份内容：镜像源 · Git 全局配置 · 钥匙串 GitHub 凭据（明文 Token）· Rime 用户词典与配置
  *           · Rime 全部 *.custom.yaml + 已装 .gram 清单。
  * 词库 / 万象模型等大文件不打包，恢复后按需重新下载。
  *

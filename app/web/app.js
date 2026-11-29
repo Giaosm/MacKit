@@ -1,7 +1,8 @@
 /**
  * MacKit · 前端外壳（无框架）
  *
- *   - 单页 + 哈希路由（#/dashboard|#/brew|#/sysinit|#/rime|#/unseal|#/backups）
+ *   - 单页 + 哈希路由（#/sysinit|#/rime|#/unseal|#/libretv|#/backups）
+ *   - 顶栏有一颗版本胶囊：MacKit 自更新（原「总览」页的卡片，2026-11-30 搬上来）
  *   - 视图注册表：每个 web/views/*.js 默认导出 { id, title, mount(root, ctx), unmount?() }
  *     （侧边栏图标由本文件 NAV 提供，视图不自带 icon）
  *   - 状态单一来源在后端：本文件只做订阅/渲染，不推断任务状态
@@ -16,7 +17,6 @@
  */
 
 import { fmtRel } from './reltime.js';
-import { diffMetaState } from './meta-state.js';
 // 模块清单（前后端共用一份；后端也 import 它决定加载哪些模块）
 import { MODULES, NAV_MODULES } from './modules.js';
 
@@ -57,6 +57,7 @@ const $ = (id) => document.getElementById(id);
 const dom = {
   nav: $('nav'), main: $('main'),
   serviceStatus: $('serviceStatus'), serviceText: $('serviceText'),
+  updChip: $('updChip'),
   btnShutdown: $('btnShutdown'),
   historyList: $('historyList'), btnHistoryRefresh: $('btnHistoryRefresh'),
   logDrawer: $('logDrawer'), btnLogToggle: $('btnLogToggle'), logTaskLabel: $('logTaskLabel'),
@@ -71,8 +72,6 @@ const state = {
   task: null,
   running: false, currentTaskId: null, history: [],
   view: null, viewInstance: null,
-  /** Homebrew 元数据同步状态（/api/health 的 brewMeta；视图用 ctx.state.brewMeta 读、订 'brewmeta' 事件） */
-  brewMeta: null,
 };
 
 // ============================== 事件总线 ==============================
@@ -515,7 +514,7 @@ function attach(taskId, opts = {}) {
 async function runTask(module, action, params = {}, opts = {}) {
   if (state.running) { toast('warn', '有任务正在运行，请等待结束或取消后再试'); return null; }
   // ★ 先占位再 await（2026-09-25 修）：state.running 原本要等 POST 返回后才置位，
-  //   同一 tick 内连点两次就能提交两个任务（brew 的「一键更新」「逐项升级」等按钮没有本地忙碌态）。
+  //   同一 tick 内连点两次就能提交两个任务（各页面的动作按钮没有本地忙碌态）。
   //   提交失败时回滚，避免把界面永久卡在「运行中」。
   state.running = true;
   const body = { module, action, params };
@@ -621,21 +620,6 @@ async function pollHealth(opts = {}) {
       if (webAt > PAGE_LOADED_AT + FRONTEND_STALE_SKEW_MS) { location.reload(); return; }
     }
     syncHealthBanners();
-    // Homebrew 元数据自动同步（启动后服务端会跑一次 `brew update`，实测 1.7~3.2s）：
-    //   ① 状态广播给视图（显示「元数据同步于 X」/「正在同步」/「上次同步失败」）；
-    //   ② 元数据**刚被同步成功**时强制重算体检 —— 于是「可更新 N 项」当场变真值，
-    //      用户重开项目什么都不用点。判定用纯函数（比较时间戳，不看 refreshing 跳变，
-    //      原因见 meta-state.js：15s 轮询大概率错过 ~2s 的中间态）。
-    const prevMeta = state.brewMeta;
-    state.brewMeta = d.brewMeta || null;
-    emit('brewmeta', state.brewMeta);
-    const dm = diffMetaState(prevMeta, state.brewMeta);
-    if (dm.refreshed) {
-      toast('ok', 'Homebrew 元数据已同步');
-      refreshEnv(true).catch(() => { /* 体检失败已有 toast */ });
-    } else if (dm.failed) {
-      toast('warn', `Homebrew 元数据同步失败：${(state.brewMeta && state.brewMeta.lastError) || '原因见服务日志'}`);
-    }
     // 服务回来了，页面却还停在「服务已关闭」遮罩上 —— 说明用户点了关闭服务后，
     // 又从启动台/Dock 把 MacKit 打开了，而浏览器复用的就是这个旧标签页（启动器会优先
     // 聚焦已打开同一地址的标签）。页面自己不会醒，这里推一把重载回正常界面。
@@ -786,7 +770,9 @@ function hashView() {
   const raw = (location.hash || '').replace(/^#\/?/, '').split('/')[0];
   // 必须走 hasOwnProperty：直接 VIEW_MODULES[raw] 会让 #/constructor、#/toString、
   // #/__proto__ 命中 Object.prototype 上的成员而被当成合法视图 id。
-  return Object.prototype.hasOwnProperty.call(VIEW_MODULES, raw) ? raw : 'dashboard';
+  // 默认落到侧边栏第一项（原先是写死的 'dashboard'，总览删除后由清单决定）
+  const fallback = (NAV_MODULES[0] && NAV_MODULES[0].viewId) || (NAV_MODULES[0] && NAV_MODULES[0].id) || 'sysinit';
+  return Object.prototype.hasOwnProperty.call(VIEW_MODULES, raw) ? raw : fallback;
 }
 let routeToken = 0;
 async function route() {
@@ -853,16 +839,84 @@ function makeCtx(subs) {
       const u = () => { try { off(); } finally { const i = subs.indexOf(u); if (i >= 0) subs.splice(i, 1); } };
       subs.push(u); return u;
     },
-    refreshEnv: refreshEnv,
     fmtTime, fmtDateTime, fmtRel, fmtSize,
     ui: { toast, modal, confirmDialog, diffView, dataTable, statusLight, badge, empty: emptyState, kv, card, stat, statGrid, detailLines, copy: copyText, portOk },
   };
 }
-async function refreshEnv(force) {
-  try {
-    const e = await api('GET', '/api/env' + (force ? '?force=1' : ''));
-    emit('env', e); return e;
-  } catch (err) { toast('err', err.message || '环境体检失败'); throw err; }
+// ============================== 顶栏版本胶囊（自更新） ==============================
+/**
+ * 顶栏的版本胶囊：显示当前提交 + 更新入口（原「总览」页的自更新卡片，2026-11-30 搬上来）。
+ * 数据源 GET /api/selfupdate/status（后端 30s 防抖；force=1 绕过）。
+ *
+ * 四种形态：
+ *   · 非 git 检出（ZIP 下载）→ 只显示版本，说明无法自动更新
+ *   · 检查失败（离线 / 代理不通）→ 「检查更新」，点击重试并绕过防抖
+ *   · 有 N 个新提交 → 高亮的「更新（N）」，二次确认后走 selfupdate.update 任务
+ *   · 已是最新 → 「已是最新」，点击 = 重新检查
+ */
+async function initUpdateChip(force = false) {
+  const box = dom.updChip;
+  if (!box) return;
+  let s = null;
+  try { s = await api('GET', `/api/selfupdate/status${force ? '?force=1' : ''}`); }
+  catch { s = null; }
+
+  box.innerHTML = '';
+  box.hidden = false;
+  const commit = (s && s.head && s.head.commit) || null;
+  const ver = el('span', {
+    class: 'upd-chip__ver',
+    text: commit ? `v${commit}` : 'v—',
+    title: (s && s.head && s.head.subject) || '',
+  });
+
+  if (!s || s.managed !== true) {
+    ver.title = '当前副本不是 git 检出（ZIP 下载），无法自动更新';
+    box.append(ver);
+    return;
+  }
+
+  const behind = Number(s.behind) || 0;
+  const btn = el('button', { class: 'upd-chip__btn', type: 'button' });
+  if (!s.fetchOk) {
+    btn.textContent = '检查更新';
+    btn.title = `上次检查失败：${s.fetchError || '网络不可用'}`;
+    btn.addEventListener('click', () => recheck());
+  } else if (behind > 0) {
+    btn.classList.add('upd-chip__btn--new');
+    btn.textContent = `更新（${behind}）`;
+    btn.title = s.latest ? `最新：${s.latest.subject}` : '远端有新提交';
+    btn.addEventListener('click', () => confirmUpdate(behind));
+  } else {
+    btn.textContent = '已是最新';
+    btn.title = '点击重新检查（绕过 30 秒防抖）';
+    btn.addEventListener('click', () => recheck());
+  }
+  box.append(ver, btn);
+
+  function recheck() {
+    if (btn.disabled) return;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '检查中…';
+    initUpdateChip(true).catch(() => { btn.disabled = false; btn.textContent = label; });
+  }
+}
+
+/** 二次确认后执行自更新（失败由 runTask 内部 toast）。 */
+async function confirmUpdate(behind) {
+  const ok = await confirmDialog({
+    title: '更新 MacKit？',
+    confirmLabel: '更新',
+    body: el('div', {}, [
+      el('div', { class: 'muted', text: `将从远端拉取 ${behind} 个新提交（git pull --ff-only）。` }),
+      el('div', { class: 'muted section', text: '本地未提交的改动不会被丢弃：遇到冲突 git 会拒绝，日志里会列出受影响的文件。' }),
+      el('div', { class: 'muted section', text: '更新完成后需要重启服务（顶栏「关闭服务」后重新打开 MacKit）。' }),
+    ]),
+  });
+  if (!ok) return;
+  try { await runTask('selfupdate', 'update', {}, { confirm: true }); } catch { /* runTask 已 toast */ }
+  initUpdateChip(true).catch(() => { /* 忽略 */ });
 }
 
 // ============================== 启动 ==============================
@@ -914,6 +968,7 @@ function boot() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRelTimes(); });
   pollHealth();
   setInterval(pollHealth, HEALTH_POLL_MS);
+  initUpdateChip().catch(() => { /* 顶栏胶囊失败不影响主界面 */ });
   refreshHistory();
   route();
   recoverTasks();

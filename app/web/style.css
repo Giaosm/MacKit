@@ -160,6 +160,21 @@ p { margin: 0 0 var(--space-2); }
 .service-status.is-err .service-status__dot { background: var(--err); }
 .service-status__text { color: var(--fg-muted); }
 
+/* 顶栏版本胶囊（MacKit 自更新）：版本号 + 一个动作按钮，四态由 app.js 决定 */
+.upd-chip { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 12px; white-space: nowrap; }
+.upd-chip__ver { color: var(--fg-muted); font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
+.upd-chip__btn {
+  border: 1px solid var(--border); background: transparent; color: var(--fg-muted);
+  font: inherit; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+}
+.upd-chip__btn:hover { color: var(--fg); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.upd-chip__btn:disabled { cursor: default; opacity: .6; }
+/* 有新版本：唯一需要抢注意力的状态，用强调色（不发光、不加动画） */
+.upd-chip__btn--new {
+  color: var(--accent-fg); background: var(--accent); border-color: var(--accent); font-weight: 600;
+}
+.upd-chip__btn--new:hover { color: var(--accent-fg); background: var(--accent-2); border-color: var(--accent-2); }
+
 /* ------------------------------ 侧边栏 ------------------------------ */
 .sidebar {
   display: flex;

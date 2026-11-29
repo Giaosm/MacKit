@@ -144,7 +144,7 @@ async function probeQuarantine(p, opts = {}) {
   const recursive = opts.recursive === true;
   try {
     if (!recursive) {
-      const r = await exec.run('xattr', ['-px', QUARANTINE, p], { noMirror: true, timeoutMs: 10_000 });
+      const r = await exec.run('xattr', ['-px', QUARANTINE, p], { timeoutMs: 10_000 });
       if (r.code !== 0) {
         // 退出码 1 有三义（本机实测）：
         //   · 真的没有该属性   → `xattr: <p>: No such xattr: com.apple.quarantine`
@@ -163,7 +163,7 @@ async function probeQuarantine(p, opts = {}) {
       const flags = parseInt(token, 16);
       return { present: true, flags: Number.isNaN(flags) ? null : flags };
     }
-    const res = await exec.run('xattr', ['-r', '-l', p], { noMirror: true, timeoutMs: 20_000 });
+    const res = await exec.run('xattr', ['-r', '-l', p], { timeoutMs: 20_000 });
     if (res.code !== 0) return { present: null, flags: null };
     const hit = new RegExp(`(^|\\n)[^\\n]*${QUARANTINE.replace(/\./g, '\\.')}`).test(res.stdout);
     return { present: hit, flags: null };
@@ -244,7 +244,7 @@ const actions = {
           ctx.log('info', `正在处理: ${t.path}`);
 
           // ① 普通权限（-dr 递归删除）
-          const r1 = await ctx.exec.run('xattr', ['-dr', QUARANTINE, t.path], { noMirror: true, timeoutMs: XATTR_TIMEOUT });
+          const r1 = await ctx.exec.run('xattr', ['-dr', QUARANTINE, t.path], { timeoutMs: XATTR_TIMEOUT });
           if (r1.code === 0) { ctx.log('ok', '已成功移除隔离属性'); return; }
 
           // ② 降级为图形授权
@@ -366,7 +366,7 @@ async function appIconDataUri(app) {
   const tmp = path.join(paths.MACKIT_DIR, `.mackit-icon-${process.pid}-${Date.now()}.png`);
   try {
     paths.ensureDirs();
-    const r = await exec.run('sips', ['-s', 'format', 'png', icns, '--resampleHeightWidth', '128', '128', '--out', tmp], { noMirror: true, timeoutMs: 15_000 });
+    const r = await exec.run('sips', ['-s', 'format', 'png', icns, '--resampleHeightWidth', '128', '128', '--out', tmp], { timeoutMs: 15_000 });
     if (r.code !== 0) return null;
     const buf = fs.readFileSync(tmp);
     const uri = `data:image/png;base64,${buf.toString('base64')}`;
@@ -414,7 +414,7 @@ async function scanApplications() {
     let r;
     try {
       // spctl 实测每次 0.7~1.4s（33 次串行 22.5s），是整轮扫描的瓶颈；并发 16 后整轮约 2~6s。
-      r = await exec.run('spctl', ['-a', '-t', 'exec', '-vv', app], { noMirror: true, timeoutMs: 15_000 });
+      r = await exec.run('spctl', ['-a', '-t', 'exec', '-vv', app], { timeoutMs: 15_000 });
     } catch (err) {
       // ★ 单个应用评估失败（超时 / 进程异常）绝不能打断整轮扫描：旧写法没有 try/catch，
       //   一个 15s 超时就会让 Promise.all 整体 reject → 前面几十个应用的结果全丢（2026-09-21 修）。

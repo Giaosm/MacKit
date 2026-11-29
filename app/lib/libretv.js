@@ -268,10 +268,10 @@ async function checkOwner(pid) {
   const roots = [paths.LIBRETV_DIR, realish(paths.LIBRETV_DIR)];
   const under = (p) => roots.some((root) => p === root || p.startsWith(root + path.sep));
 
-  const r = await exec.runSafe('ps', ['-o', 'command=', '-p', String(pid)], { noMirror: true, timeoutMs: 8_000 });
+  const r = await exec.runSafe('ps', ['-o', 'command=', '-p', String(pid)], { timeoutMs: 8_000 });
   if (r.code === 0 && roots.some((root) => String(r.stdout || '').includes(root))) return true;
 
-  const w = await exec.runSafe('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { noMirror: true, timeoutMs: 8_000 });
+  const w = await exec.runSafe('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { timeoutMs: 8_000 });
   if (w.code !== 0) return false;
   return String(w.stdout || '').split(/\r?\n/)
     .filter((line) => line.startsWith('n'))
@@ -417,7 +417,7 @@ async function prepareVersion(ctx, rel) {
     }
 
     fs.mkdirSync(target, { recursive: true, mode: 0o700 });
-    const ex = await exec.runSafe('tar', ['-xzf', tmp, '-C', target], { noMirror: true, timeoutMs: 180_000 });
+    const ex = await exec.runSafe('tar', ['-xzf', tmp, '-C', target], { timeoutMs: 180_000 });
     if (ex.code !== 0) {
       try { fs.rmSync(target, { recursive: true, force: true }); } catch { /* ignore */ }
       throw new AppError(ERR.CMD_FAILED, `解压失败（tar 退出码 ${ex.code}）`, paths.tailLines(ex.stderr));
@@ -778,7 +778,7 @@ const actions = {
           throw new AppError(ERR.NOT_FOUND, `服务未在运行（端口 ${port} 无响应）`, '请先点「启动」');
         }
         const url = `http://127.0.0.1:${port}/`;
-        const res = await exec.runSafe(paths.OPEN_BIN, [url], { noMirror: true, timeoutMs: 15_000 });
+        const res = await exec.runSafe(paths.OPEN_BIN, [url], { timeoutMs: 15_000 });
         if (res.code !== 0) throw new AppError(ERR.CMD_FAILED, '打开浏览器失败', paths.tailLines(res.stderr));
         ctx.log('ok', `已在浏览器打开 ${url}`);
       },

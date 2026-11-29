@@ -1,9 +1,10 @@
 /**
  * MacKit · 持久化层
  *
- *   - ~/.brewgo_config 是代理端口 / 镜像源的唯一事实源，格式不变；
+ *   - ~/.brewgo_config 里只剩镜像源（MIRROR）还被读取；端口字段 2026-11-30 移除。
  *     ★ 写回采用「原地更新变更键」，保留所有注释与未知键（不整文件重写）。
- *   - ~/.mackit/config.json 仅存 MacKit 新增项，权限 600。
+ *   - ~/.mackit/ 下：任务缓存、WebDAV 凭据（webdav.json）、日志与历史。
+ *     （原 config.json 只存 Homebrew 相关开关，随 Homebrew 模块一起删除。）
  *   - 两套保留策略互相独立：任务日志（50 任务 / 30 天）、任务历史（最近 10 次 / 30 天）。
  *     （2026-09-16 起自动备份已全部移除：集中备份与 Rime 原地备份删除；
  *      配置迁移的唯一入口是「备份中心」的 WebDAV 备份，见 lib/backup.js。）
@@ -15,18 +16,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as paths from './paths.js';
-// ★ 本对象是**唯一**默认值事实源：readMackit 的每一处回落都必须引用它，不得写字面量。
-const MACKIT_DEFAULTS = Object.freeze({
-  // ★ 2026-11-30：网络通道（channel / autoFallback）整体移除 —— 本机出网由 Shadowrocket
-  //   的 TUN（增强模式）在内核层分流，MacKit 再判一次通道既重复又会判错（写死端口撞死端口）。
-  //   旧配置里的 channel / autoFallback 键不再读取，下次写入配置时自然被丢弃。
-  autoCleanup: true, lastCheckedAt: null, version: 1,
-  // Homebrew 元数据自动同步（2026-09-21）：启动后若元数据过期就自动跑一次 `brew update`（实测 1.7~3.2s），
-  // 让「可更新 N 项」重开项目即为真值，而不是等用户自己点按钮。可关（计量网络）。
-  brewAutoRefreshMeta: true,
-  // 上次**成功**同步 brew 元数据的时间戳（节流依据；null = 从未成功过）
-  brewMetaRefreshedAt: null,
-});
 const MIRROR_IDS = Object.freeze(['official', 'tuna', 'ustc', 'aliyun', 'tencent']);
 /**
  * 自定义 MIRROR 值（枚举外，如自建镜像 / 带路径的 URL）的合法字符集。
@@ -217,49 +206,10 @@ export function writeBrewgo(v) {
   return { mirror };
 }
 
-// ---------------------------- ~/.mackit/config.json ----------------------------
-
-/** 读取 MacKit 专属配置（缺失/损坏时回落默认值）。 */
-export function readMackit() {
-  const raw = readJsonSafe(paths.CONFIG_JSON, {}) || {};
-  return {
-    // 升级完成后是否自动清理缓存：默认 true（对齐用户要求「默认开」）
-    autoCleanup: typeof raw.autoCleanup === 'boolean' ? raw.autoCleanup : MACKIT_DEFAULTS.autoCleanup,
-    lastCheckedAt: typeof raw.lastCheckedAt === 'number' ? raw.lastCheckedAt : MACKIT_DEFAULTS.lastCheckedAt,
-    brewAutoRefreshMeta: typeof raw.brewAutoRefreshMeta === 'boolean' ? raw.brewAutoRefreshMeta : MACKIT_DEFAULTS.brewAutoRefreshMeta,
-    brewMetaRefreshedAt: typeof raw.brewMetaRefreshedAt === 'number' ? raw.brewMetaRefreshedAt : MACKIT_DEFAULTS.brewMetaRefreshedAt,
-    // ★ 2026-09-21：这里原本硬编码字面量（null / 1 / ''），与 MACKIT_DEFAULTS 里的声明各写一份 ——
-    //   改了 DEFAULTS 却不生效的经典漂移。全部改回读 DEFAULTS，保持「默认值只有一处」的口径。
-    version: MACKIT_DEFAULTS.version,
-  };
-}
-
-/**
- * 局部更新 MacKit 配置（写后 chmod 600）。
- */
-export function writeMackit(patch = {}) {
-  paths.ensureDirs();
-  const cur = readMackit();
-  const next = { ...cur };
-
-  if (patch.autoCleanup !== undefined) {
-    next.autoCleanup = !!patch.autoCleanup;
-  }
-  if (patch.lastCheckedAt !== undefined) next.lastCheckedAt = typeof patch.lastCheckedAt === 'number' ? patch.lastCheckedAt : null;
-  if (patch.brewAutoRefreshMeta !== undefined) next.brewAutoRefreshMeta = !!patch.brewAutoRefreshMeta;
-  if (patch.brewMetaRefreshedAt !== undefined) next.brewMetaRefreshedAt = typeof patch.brewMetaRefreshedAt === 'number' ? patch.brewMetaRefreshedAt : null;
-  next.version = 1;
-
-  writeJsonSafe(paths.CONFIG_JSON, next);
-  try { fs.chmodSync(paths.CONFIG_JSON, 0o600); } catch { /* 权限设置失败不致命 */ }
-  return next;
-}
-
 // --------------------------- ~/.mackit/webdav.json ---------------------------
 //
-// WebDAV 备份凭据独立存放（**不放 config.json**）：writeMackit() 只反序列化 5 个已知键，
-// 任何未知键都会在下一次改设置时被静默丢弃；独立文件彻底避开这个坑，且无需改动既有语义。
-// 文件权限 600、密码明文（与既有备份信封含明文 Token 的立场一致，用户已确认）。
+// WebDAV 备份凭据独立存放（不放任何通用配置文件）：文件权限 600、密码明文
+// （与既有备份信封含明文 Token 的立场一致，用户已确认）。
 
 const WEBDAV_DEFAULTS = Object.freeze({ url: '', username: '', password: '', allowInsecureTLS: false, version: 1 });
 

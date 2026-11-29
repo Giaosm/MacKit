@@ -285,19 +285,6 @@ function resolveBin(name) {
 // ---------------------------------------------------------------------------
 
 /**
- * 读取 brewgo 配置里的镜像源；读取失败时回落到官方源。
- * 端口已不再读取（本机出网由 Shadowrocket 的 TUN 接管，见 stripProxyEnv）。
- * @returns {{mirror:string}}
- */
-function safeConfig() {
-  try {
-    return { mirror: store.readBrewgo().mirror };
-  } catch {
-    return { mirror: 'official' };
-  }
-}
-
-/**
  * 摘掉全部代理环境变量（大小写不敏感）。
  *
  * ★ 不再「按通道注入」，只做清理。为什么清理还是必须的：buildEnv 会整体继承 process.env，
@@ -317,65 +304,8 @@ export function stripProxyEnv(env) {
 }
 
 /**
- * 注入 Homebrew 镜像源环境变量（BREW_GIT_REMOTE / API_DOMAIN / BOTTLE_DOMAIN）。
- * `MIRROR === 'official'` 时删除三键。
- * @param {Record<string,string|undefined>} env
- * @param {string} mirror
- */
-/** 镜像源 → brew git 远端（applyMirrorEnv 与 brew.js 的 cask 索引下载共用一套映射）。 */
-export const MIRROR_REMOTES = Object.freeze({
-  tuna: 'https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/brew.git',
-  ustc: 'https://mirrors.ustc.edu.cn/brew.git',
-  aliyun: 'https://mirrors.aliyun.com/homebrew/brew.git',
-  tencent: 'http://mirrors.cloud.tencent.com/git/homebrew/brew.git',
-});
-
-/**
- * 镜像源 → Homebrew **API / Bottles** 域名（2026-09-19 修正）。
- *
- * ★ 为什么必须单独列表：此前的推导是「把 brew.git 远端末尾的 /brew.git 去掉，
- *   再拼 /homebrew-bottles/api」。这对 ustc（`.../brew.git`）和 aliyun
- *   （`.../homebrew/brew.git`）恰好成立，但 tuna / tencent 的远端多一层
- *   `/git/homebrew`，拼出来是 `.../git/homebrew/homebrew-bottles/api` —— 实测 404
- *   （正确的 `.../homebrew-bottles/api/cask.json` 实测 206）。后果有两处：
- *     · brew.js 的中文搜索索引必然下载失败，静默退化成只认英文的 `brew search`；
- *     · 这里注入给 brew 本体的 HOMEBREW_API_DOMAIN / HOMEBREW_BOTTLE_DOMAIN 也是错的。
- *   所以官方 API 域名一律显式维护，不再从 git 远端猜。
- */
-const MIRROR_API_DOMAINS = Object.freeze({
-  tuna: 'https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api',
-  ustc: 'https://mirrors.ustc.edu.cn/homebrew-bottles/api',
-  aliyun: 'https://mirrors.aliyun.com/homebrew/homebrew-bottles/api',
-  tencent: 'http://mirrors.cloud.tencent.com/homebrew-bottles/api',
-});
-
-/**
- * 取某镜像源的 API 域名（`official` / 未知值 → null，表示用官方 formulae.brew.sh）。
- * @param {string} mirror
- * @returns {string|null}
- */
-export function mirrorApiDomain(mirror) {
-  return MIRROR_API_DOMAINS[mirror] || null;
-}
-
-function applyMirrorEnv(env, mirror) {
-  const brew = MIRROR_REMOTES[mirror];
-  const api = mirrorApiDomain(mirror);
-  if (brew && api) {
-    env.HOMEBREW_BREW_GIT_REMOTE = brew;
-    env.HOMEBREW_API_DOMAIN = api;
-    // Bottle 域名 = API 域名去掉结尾的 /api（四个镜像都是这个形态，实测可用）
-    env.HOMEBREW_BOTTLE_DOMAIN = api.replace(/\/api$/, '');
-  } else {
-    delete env.HOMEBREW_BREW_GIT_REMOTE;
-    delete env.HOMEBREW_API_DOMAIN;
-    delete env.HOMEBREW_BOTTLE_DOMAIN;
-  }
-}
-
-/**
  * 构造子进程环境变量。
- * @param {{env?:Record<string,string>, mirror?:string, noMirror?:boolean}} opts
+ * @param {{env?:Record<string,string>, envReplace?:boolean}} opts
  * @returns {Record<string,string>}
  */
 function buildEnv(opts) {
@@ -409,13 +339,8 @@ function buildEnv(opts) {
   }
 
   if (!replace) {
-    const cfg = safeConfig();
-
-    // 镜像源：默认注入
-    if (!opts.noMirror) {
-      applyMirrorEnv(env, opts.mirror || cfg.mirror);
-    }
-    // 一律清掉宿主代理变量：出网交给系统层（Shadowrocket TUN），本层不再注入任何代理。
+    // 只清掉宿主代理变量：出网交给系统层（Shadowrocket TUN），本层不注入任何代理。
+    // 2026-11-30 起也不再注入 Homebrew 镜像源变量 —— brew 模块已删除，没有任何调用方跑 brew。
     stripProxyEnv(env);
   }
   // 显式追加的环境变量优先级最高
@@ -438,8 +363,6 @@ function buildEnv(opts) {
  * @property {string} [cwd] 子进程工作目录（缺省 = 用户家目录；仓库类命令必须显式传）
  * @property {Record<string,string|undefined>} [env] 追加 / 覆盖的环境变量，优先级高于本层默认注入
  * @property {boolean} [envReplace] 完全替换环境（不继承宿主、不注入镜像与代理），供刻意构造最小环境的调用方
- * @property {string} [mirror] Homebrew 镜像源 id（缺省取 ~/.brewgo_config 的 MIRROR）
- * @property {boolean} [noMirror] 不注入镜像源变量（读命令与授权命令用）
  * @property {number} [timeoutMs] 超时（缺省 DEFAULT_TIMEOUT_MS）；超时走 SIGTERM → 3s → SIGKILL
  * @property {AbortSignal} [signal] 取消信号（同上，对整组发信号）
  * @property {string} [stdin] 一次性写入子进程 stdin 后关闭（凭据只走这里，不进日志）
@@ -732,7 +655,7 @@ export function spawnDetached(bin, args, opts = {}) {
   const binPath = resolveBin(bin);
   const argsArr = Array.isArray(args) ? args.slice() : [];
   // 服务进程要一个干净环境：不注入镜像，宿主代理变量在 buildEnv 里统一摘掉
-  const env = buildEnv({ noMirror: true, env: opts.env });
+  const env = buildEnv({ env: opts.env });
   let out = 'ignore';
   let fd = null;
   if (opts.outFile) {
@@ -825,7 +748,7 @@ export async function osascriptAdmin(shellCmd, opts = {}) {
   const res = await run('osascript', ['-e', script], {
     timeoutMs,
     signal: opts.signal,
-    noMirror: true, // 授权命令不需要 brew 镜像注入
+    // 授权命令不需要 brew 镜像注入
   });
   return {
     code: res.code,
@@ -859,5 +782,5 @@ export async function osascriptAdmin(shellCmd, opts = {}) {
 export function openInFinder(dir, opts = {}) {
   const target = String(dir == null ? '' : dir);
   if (!target) return Promise.reject(new AppError(ERR.PARSE_FAILED, '目录为空'));
-  return run(paths.OPEN_BIN, ['--', target], { noMirror: true, ...opts });
+  return run(paths.OPEN_BIN, ['--', target], { ...opts });
 }

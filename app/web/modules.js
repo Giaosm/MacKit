@@ -19,24 +19,10 @@
  *   title    侧边栏与标题用的名字
  *   icon     app.js 里 ICON 表的键（没有图标就不渲染）
  *   view     前端视图文件（相对 app.js 的路径）；null = 没有独立页面
- *   backend  后端模块文件（相对 app/lib/）；null = 纯前端页面（如总览）
+ *   backend  后端模块文件（相对 app/lib/）；null = 纯前端页面
  *   nav      是否出现在侧边栏（默认 true）
  */
 export const MODULES = Object.freeze([
-  {
-    id: 'dashboard',
-    title: '总览',
-    icon: 'home',
-    view: './views/dashboard.js',
-    backend: null,
-  },
-  {
-    id: 'brew',
-    title: 'Homebrew 管家',
-    icon: 'beer',
-    view: './views/brew.js',
-    backend: 'brew.js',
-  },
   {
     id: 'sysinit',
     title: '系统初始化',
@@ -76,7 +62,7 @@ export const MODULES = Object.freeze([
     backend: 'backup.js',
   },
   {
-    // 没有独立页面：入口在「总览」页的 MacKit 自更新卡片里，所以 nav 关掉。
+    // 没有独立页面、也不占侧边栏：入口是**顶栏**的版本号胶囊（见 app.js 的 initUpdateChip）。
     id: 'selfupdate',
     title: 'MacKit 自更新',
     icon: null,

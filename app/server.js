@@ -23,7 +23,6 @@ import path from 'node:path';
 import * as paths from './lib/paths.js';
 import * as store from './lib/store.js';
 import * as runner from './lib/runner.js';
-import * as env from './lib/env.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
 import { DAV_ERR, urlHasCredentials, validateDavUrl } from './lib/webdav.js';
 import { parseReqUrl } from './lib/requrl.js';
@@ -302,26 +301,6 @@ function submitModuleAction(body) {
  *       guard → 有可见副作用的接口用的"必须由界面发起"那道闸（避免跨站子请求反复触发）
  */
 const QUERY_ROUTES = Object.freeze([
-  // Homebrew
-  { path: '/api/brew/meta', module: 'brew', query: 'metaStatus' },
-  {
-    path: '/api/brew/outdated', module: 'brew', query: 'outdated',
-    // force=1 绕过 60s 短缓存：用户点「重查可更新项」时、以及任何 brew 任务结束后前端都会带上
-    params: (url) => ({ force: url.searchParams.get('force') === '1' }),
-  },
-  { path: '/api/brew/installed', module: 'brew', query: 'installed' },
-  {
-    path: '/api/brew/info', module: 'brew', query: 'info',
-    params: (url) => ({ kind: url.searchParams.get('kind') || 'cask', name: url.searchParams.get('name') || '' }),
-  },
-  {
-    path: '/api/brew/package-search', module: 'brew', query: 'packageSearch',
-    params: (url) => ({ kind: url.searchParams.get('kind') || 'cask', q: url.searchParams.get('q') || '' }),
-  },
-  {
-    method: 'POST', path: '/api/brew/meta/refresh', module: 'brew', query: 'refreshMeta',
-    params: () => ({ force: true }), guard: '同步 Homebrew 元数据',
-  },
   // Rime
   { path: '/api/rime/skins', module: 'rime', query: 'skins' },
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
@@ -384,41 +363,22 @@ async function handleApi(req, res, url) {
       changedFiles: code.files,
       // 前端资源最近改动时刻：页面据此判断「自己是否已过期」（见 latestWebMtime 注释）
       webChangedAt: code.webChangedAt,
-      // Homebrew 元数据同步状态：前端据此显示「元数据同步于 X」，并在同步完成时自动刷新体检
-      brewMeta: brewMetaSafe(),
     });
     return;
   }
 
-  if (method === 'GET' && pathname === '/api/env') {
-    const snap = await env.snapshot({ force: url.searchParams.get('force') === '1' });
-    ok(res, snap);
-    // 首屏体检已经出过一次 → 现在同步元数据不会和它抢锁（详见 tryKickMetaAutoSync 注释）
-    tryKickMetaAutoSync('首屏体检之后');
-    return;
-  }
-
-  if (pathname === '/api/config' && method === 'GET') { ok(res, { brewgo: store.readBrewgo(), mackit: store.readMackit() }); return; }
+  // 注：/api/env 与 /api/brew/* 已随「总览」「Homebrew 管家」两个模块删除（2026-11-30）。
+  //     配置读写只剩 ~/.brewgo_config 的 MIRROR（写入方由备份恢复与命令行使用）。
+  if (pathname === '/api/config' && method === 'GET') { ok(res, { brewgo: store.readBrewgo() }); return; }
   if (pathname === '/api/config' && method === 'PUT') {
     const body = await readBody(req);
-    // 只剩镜像源（端口字段 2026-11-30 移除；旧客户端若仍传 body.proxy 会被忽略）
     if (body.mirror !== undefined) {
       store.writeBrewgo({
         // 未显式给 mirror 时传 undefined → writeBrewgo 不改写 MIRROR 行
-        // （此前回落 cur.mirror，会把用户自定义的枚举外镜像静默改成 official）
         mirror: typeof body.mirror === 'string' ? body.mirror : undefined,
       });
     }
-    // MacKit 自身设置（网络通道 / 自动降级已移除，这里只剩这几项）
-    if (body.autoCleanup !== undefined
-      || body.lastCheckedAt !== undefined || body.brewAutoRefreshMeta !== undefined) {
-      store.writeMackit({
-        autoCleanup: body.autoCleanup,
-        lastCheckedAt: body.lastCheckedAt, brewAutoRefreshMeta: body.brewAutoRefreshMeta,
-      });
-    }
-    env.invalidate();
-    ok(res, { brewgo: store.readBrewgo(), mackit: store.readMackit() });
+    ok(res, { brewgo: store.readBrewgo() });
     return;
   }
 
@@ -435,7 +395,7 @@ async function handleApi(req, res, url) {
 
   // Rime
   if (method === 'GET' && pathname === '/api/rime/status') {
-    const r = (await env.snapshot()).rime || {};
+    const r = (await queryModule('rime', 'status', {})) || {};
     let skinSource = null;
     try { skinSource = (await queryModule('rime', 'skins', {})).source; } catch { skinSource = null; }
     ok(res, {
@@ -598,51 +558,6 @@ function requireUiTriggered(req, what) {
   const origin = req.headers.origin;
   if (origin === undefined) return;
   checkApiOrigin(req);
-}
-
-/**
- * brew 元数据自动同步的触发控制。
- *
- * 为什么不能「启动就到点跑」：`/api/env`（首屏体检）自己也要跑 5 条 brew 命令，两边同时开会抢
- * Homebrew 的锁互相拖慢（本机实测首屏从 21s 变 36s；固定 20s 兜底也仍会撞上慢体检 → 45s）。
- * 所以判据不是时间，而是**体检是否在构建中**（env.isBuilding()）：在构建就让开，2s 后再看。
- * 于是「用户打开界面」这条路径上，同步总是发生在首屏出完之后，互不干扰。
- * 全程 fire-and-forget：失败只记日志、绝不影响服务；模块内还有 30 分钟节流与 5 分钟失败退避。
- */
-let metaAutoSyncDone = false;
-let metaAutoSyncTimer = null;
-function tryKickMetaAutoSync(reason, attempt = 0) {
-  if (metaAutoSyncDone) return;
-  if (env.isBuilding()) {
-    // 让开首屏体检：最多等 120s（60 × 2s），仍不行就在下一个空闲窗口重试
-    if (attempt >= 60) { log('brew 元数据自动同步：体检持续占用，推迟到下次启动'); return; }
-    metaAutoSyncTimer = setTimeout(() => tryKickMetaAutoSync(reason, attempt + 1), 2000);
-    if (metaAutoSyncTimer.unref) metaAutoSyncTimer.unref();
-    return;
-  }
-  metaAutoSyncDone = true;
-  if (metaAutoSyncTimer) { clearTimeout(metaAutoSyncTimer); metaAutoSyncTimer = null; }
-  queryModule('brew', 'autoRefreshMeta', {})
-    .then((r) => {
-      if (r && r.ok === false) log(`brew 元数据自动同步未成功（${reason}）：${r.error || ''}`);
-      else if (r && r.skipped) log(`brew 元数据自动同步已跳过（${reason}）：${r.skipped}`);
-      else log(`brew 元数据自动同步完成（${reason}）`);
-    })
-    .catch((err) => log('brew 元数据自动同步失败：', err && err.message));
-}
-function scheduleMetaAutoSync() {
-  // 首次检查放在 2s 后：若此刻界面刚开始体检，上面的 isBuilding() 会让它继续等
-  metaAutoSyncTimer = setTimeout(() => tryKickMetaAutoSync('启动后首次空闲'), 2000);
-  if (metaAutoSyncTimer.unref) metaAutoSyncTimer.unref();
-}
-
-/** brew 元数据同步状态：模块未加载 / 查询抛错时返回 null（健康接口绝不因此失败）。 */
-function brewMetaSafe() {
-  try {
-    const m = registry.get('brew');
-    if (!m || !m.queries || typeof m.queries.metaStatus !== 'function') return null;
-    return m.queries.metaStatus();
-  } catch { return null; }
 }
 
 async function handler(req, res) {
@@ -1023,11 +938,6 @@ async function main() {
   });
 
   server.listen(port, paths.LOOPBACK);
-
-  // ★ 启动后同步一次 brew 元数据（`brew update`，实测 1.7~3.2s），让「可更新 N 项」重开即为真值。
-  //   实际触发时机见 scheduleMetaAutoSync()：等首屏体检出过一次再跑 —— 两边都要跑 brew 命令，
-  //   同时开会抢 Homebrew 的锁互相拖慢（本机实测 /api/env 从 21s 变成 36s）。
-  scheduleMetaAutoSync();
 
   // ★ 后端代码换新后自动重启（空闲时）：用户改完代码 / 更新完 MacKit 不必再手动重启，
   //   详见 scheduleAutoRestart 的注释。有任务在跑时会一直等到空闲。

@@ -22,7 +22,6 @@
 
 import fs from 'node:fs';
 import * as paths from './paths.js';
-import * as env from './env.js';
 import * as exec from './exec.js';
 import { parseRimeAppearance } from './rime-appearance.js';
 
@@ -533,7 +532,7 @@ async function runNet(ctx, desc, bin, args, extra = {}) {
 
 /** 检查 git 可用。 */
 async function requireGit(ctx) {
-  const res = await ctx.exec.run('git', ['--version'], { noMirror: true, timeoutMs: 15_000 });
+  const res = await ctx.exec.run('git', ['--version'], { timeoutMs: 15_000 });
   if (res.code !== 0) throw new AppError(ERR.ENV_MISSING, '未找到 git，请先安装 git');
   ctx.log('ok', `Git: ${res.stdout.trim()}`);
 }
@@ -565,7 +564,7 @@ async function deployRime(ctx) {
     ctx.log('warn', '未找到 Squirrel 可执行文件，请手动重新部署（点击菜单栏「重新部署」）');
     return;
   }
-  const res = await ctx.exec.run(paths.SQUIRREL_BIN, ['--reload'], { noMirror: true, timeoutMs: 60_000 });
+  const res = await ctx.exec.run(paths.SQUIRREL_BIN, ['--reload'], { timeoutMs: 60_000 });
   if (res.code === 0) ctx.log('ok', '重新部署完成');
   else ctx.log('warn', `重新部署命令返回码 ${res.code}，如未生效请手动重新部署`);
 }
@@ -1135,13 +1134,43 @@ async function queryGrammarUpstream() {
 }
 
 /**
+ * Rime 环境快照（2026-11-30 从已删除的 lib/env.js 并入：那份快照只剩 Rime 一段还有消费方）。
+ * 只做 fs.exists + 解析 squirrel.yaml，不跑子进程，所以也不需要缓存。
+ * @returns {{status:'ok'|'warn', dirExists:boolean, dir:string, plumExists:boolean, plumDir:string,
+ *            mainSchemaExists:boolean, squirrelDeployable:boolean, squirrelPath:string,
+ *            currentSkin:string|null, currentLayout:string|null, currentOrientation:string|null}}
+ */
+export function statusSnapshot() {
+  const dirExists = paths.exists(paths.RIME_DIR);
+  const plumExists = paths.exists(paths.PLUM_DIR);
+  const mainSchemaExists = paths.exists(paths.RIME_MAIN_SCHEMA);
+  const squirrelDeployable = paths.exists(paths.SQUIRREL_BIN);
+
+  // 与「应用外观」预览同源（lib/rime-appearance.js，跳过注释行）
+  const appearance = parseRimeAppearance(paths.readTextSafe(paths.RIME_CUSTOM));
+
+  return {
+    status: (dirExists && mainSchemaExists && squirrelDeployable) ? 'ok' : 'warn',
+    dirExists,
+    dir: paths.RIME_DIR,
+    plumExists,
+    plumDir: paths.PLUM_DIR,
+    mainSchemaExists,
+    squirrelDeployable,
+    squirrelPath: paths.SQUIRREL_BIN,
+    currentSkin: appearance.skin,
+    currentLayout: appearance.layout,
+    currentOrientation: appearance.orientation,
+  };
+}
+
+/**
  * 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 8 方案 + 4 布局 + 皮肤来源。
- * 注：REST 表中 `/api/rime/status` 直接取 env.snapshot().rime；本查询为模块扩展点。
+ * 注：REST 表中 `/api/rime/status` 直接取 statusSnapshot()；本查询为模块扩展点。
  */
 async function queryAppearance() {
-  const snap = await env.snapshot();
   return {
-    status: snap.rime,
+    status: statusSnapshot(),
     current: readCurrentAppearance(),
     currentSchema: readCurrentSchema(),
     schemes: SCHEME_IDS.map((id, i) => ({ id, name: SCHEME_NAMES[i] })),
@@ -1155,6 +1184,8 @@ export default {
   id: 'rime',
   actions,
   queries: {
+    // 供 server.js 的 /api/rime/status 直接取（原先读的是已删除的 env.snapshot().rime）
+    status: async () => statusSnapshot(),
     skins: querySkins,
     appearance: queryAppearance,
     upstream: queryUpstream,
