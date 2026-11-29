@@ -87,10 +87,10 @@ export default {
       st.userInput = el('input', { type: 'text', placeholder: 'GitHub 用户名', style: 'min-width:180px', autocomplete: 'off' });
       st.tokenInput = el('input', { type: 'password', placeholder: 'ghp_…（不会回显）', style: 'min-width:240px', autocomplete: 'off' });
       const steps = el('ol', { class: 'card__rows muted' }, [
-        el('li', { text: '1. 打开 GitHub 设置 → Developer settings' }),
-        el('li', { text: '2. Personal access tokens → Tokens (classic) → Generate new token' }),
-        el('li', { text: '3. 勾选 repo 权限' }),
-        el('li', { text: '4. 生成并复制以 ghp_ 开头的字符串' }),
+        el('li', { text: '打开 GitHub 设置 → Developer settings' }),
+        el('li', { text: 'Personal access tokens → Tokens (classic) → Generate new token' }),
+        el('li', { text: '勾选 repo 权限' }),
+        el('li', { text: '生成并复制以 ghp_ 开头的字符串' }),
       ]);
       const btn = el('button', {
         class: 'btn btn--primary', type: 'button', text: '写入钥匙串',
