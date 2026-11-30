@@ -188,7 +188,7 @@ export default {
         wanxiangRow(),
         el('div', { style: 'height:1px; background:var(--border); margin:10px 0' }),
         riceRow(),
-        el('div', { class: 'muted', style: 'margin-top:10px', text: '下载后解压进 ~/Library/Rime 并自动部署，压缩包不留。万象走官方整包，雾凇直接跟 main 分支；两套共用目录、可并存，装谁谁置顶，切回需重装一次。*.custom.yaml 与 *.userdb 不覆盖。' }),
+        el('div', { class: 'muted', style: 'margin-top:10px', text: '下载后解压进 ~/Library/Rime 并自动部署，压缩包不留。万象走官方整包，雾凇直接跟 main 分支；两套共用目录、可并存，装谁谁置顶，另一套仍在选单里可 F4 切换，想换回默认需重装一次。*.custom.yaml 与 *.userdb 不覆盖。' }),
       ]));
     }
 
@@ -351,14 +351,15 @@ export default {
     /** 安装 / 更新雾凇拼音（二次确认：会覆盖同名文件，并把所选主方案置顶）。 */
     async function installRice(schemeId) {
       const label = ((S.appearance && S.appearance.riceSchemes) || []).find((e) => e.id === schemeId);
+      const labelText = (label || {}).label || schemeId;
       const ok = await ui.confirmDialog({
         title: '安装雾凇拼音', confirmLabel: '开始安装',
         body: el('div', {}, [
-          el('p', { class: 'muted', text: `将从 GitHub 拉 main 分支最新快照（约 17MB）解压到 ~/Library/Rime，主方案「${(label || {}).label || schemeId}」置顶，随后重新部署。` }),
+          el('p', { class: 'muted', text: `将从 GitHub 拉 main 分支最新快照解压到 ~/Library/Rime，主方案「${labelText}」置顶，随后重新部署。` }),
           el('p', { class: 'muted section', text: '不用官方 release 包（已长期不发版）：装完会记下上游提交号，之后有新提交能提醒。' }),
-          el('p', { class: 'muted section', text: '与万象共用目录：会覆盖 default.yaml 等同名文件；已装万象的话，之后切回需重装一次。' }),
+          el('p', { class: 'muted section', text: '与万象共用目录：会覆盖 default.yaml 等同名文件；已装万象的话，两套方案仍都留在选单里，装完可用 F4 或 Ctrl+~ 切换。想让切回的那套重新变成默认，需要重装一次。' }),
           el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖。' }),
-          el('p', { class: 'muted section', text: '装完按 F4 或 Ctrl+~ 选「雾凇拼音」。' }),
+          el('p', { class: 'muted section', text: `装完按 F4 或 Ctrl+~ 选「${labelText}」。` }),
         ]),
       });
       if (!ok) return;
@@ -411,13 +412,14 @@ export default {
     /** 安装 / 更新万象拼音（二次确认：会接管 default.yaml 的方案选单）。 */
     async function installWanxiang(editionId) {
       const label = ((S.appearance && S.appearance.wanxiangEditions) || []).find((e) => e.id === editionId);
+      const labelText = (label || {}).label || editionId;
       const ok = await ui.confirmDialog({
         title: '安装万象拼音', confirmLabel: '开始安装',
         body: el('div', {}, [
-          el('p', { class: 'muted', text: `将下载「${(label || {}).label || editionId}」整包并解压到 ~/Library/Rime，随后重新部署。` }),
+          el('p', { class: 'muted', text: `将下载「${labelText}」整包并解压到 ~/Library/Rime，随后重新部署。` }),
           el('p', { class: 'muted section', text: '缺语法模型时（约 400MB）会顺带下载一次。' }),
-          el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖，其余同名文件直接覆盖。' }),
-          el('p', { class: 'muted section', text: '装完按 F4 或 Ctrl+~ 选「万象拼音」。' }),
+          el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖，其余同名文件直接覆盖。已装雾凇的话，两套方案仍都留在选单里，装完可用 F4 或 Ctrl+~ 切换；想让切回的那套重新变成默认，需要重装一次。' }),
+          el('p', { class: 'muted section', text: `装完按 F4 或 Ctrl+~ 选「${labelText}」。` }),
         ]),
       });
       if (!ok) return;
