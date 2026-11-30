@@ -129,6 +129,8 @@ export const NPM_BIN = firstExisting(
 );
 
 export const TAR_BIN = firstExisting(['/usr/bin/tar'], '/usr/bin/tar');
+/** 万象拼音等整包发行版是 zip，解压用它（系统自带，不依赖 brew） */
+export const UNZIP_BIN = firstExisting(['/usr/bin/unzip'], '/usr/bin/unzip');
 
 export const PNPM_BIN = firstExisting(
   [`${BREW_PREFIX}/bin/pnpm`, '/opt/homebrew/bin/pnpm', '/usr/local/bin/pnpm',

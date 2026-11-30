@@ -81,6 +81,9 @@ const BIN_MAP = Object.freeze({
   // 解压 LibreTV 官方 standalone 包（lib/libretv.js）。只认这个固定路径，
   // 参数由模块侧给（-xzf <我们下载的文件> -C <我们建的版本目录>），无 HTTP 入参直通。
   tar: paths.TAR_BIN,
+  // 解压万象拼音发行包（lib/rime.js）：只认系统自带这个路径，
+  // 参数由模块侧给（-q -o <我们下的 zip> -d <我们建的临时目录>），无 HTTP 入参直通。
+  unzip: paths.UNZIP_BIN,
 });
 
 // 允许直接以绝对路径调用的可执行。

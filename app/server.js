@@ -253,6 +253,8 @@ const QUERY_ROUTES = Object.freeze([
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/upstream', module: 'rime', query: 'upstream' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
+  // 会真的去 GitHub 查一次 release（有可见的联网副作用）→ 必须由界面发起
+  { path: '/api/rime/wanxiang', module: 'rime', query: 'wanxiang', guard: '查询万象拼音版本' },
   { path: '/api/sysinit/state', module: 'sysinit', query: 'state' },
   // MacKit 自更新（force=1 绕过缓存）
   {
@@ -335,6 +337,9 @@ async function handleApi(req, res, url) {
       dirExists: !!r.dirExists,
       plumExists: !!r.plumExists,
       mainSchemaExists: !!r.mainSchemaExists,
+      rimeIceExists: !!r.rimeIceExists,
+      wanxiangSchema: r.wanxiangSchema || null,
+      wanxiangVersion: r.wanxiangVersion || null,
       squirrelDeployable: !!r.squirrelDeployable,
       squirrelBin: r.squirrelPath || null,
       currentSkin: r.currentSkin || null,
