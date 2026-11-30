@@ -96,7 +96,7 @@ export default {
         ]),
       );
       body.innerHTML = '';
-      body.append(statusCard(), wanxiangCard(), riceCard(), grammarCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), distsCard(), grammarCard(), skinGrid(), appearanceCard());
     }
 
     function statusCard() {
@@ -173,32 +173,62 @@ export default {
       return el('div', { class: 'muted', style: 'margin-top:4px', text: `本地 ${fmtDay(g.localMtime)} · ${ctx.fmtSize(g.localSize)} · 上游大小未知` });
     }
 
-    /**
-     * 万象拼音（整包）：amzxyz/rime-wanxiang 的方案 + 词库 + lua + opencc。
-     * 与下面「语法模型（万象）」不是一回事：那个只是 .gram 模型文件。
-     */
-    function wanxiangCard() {
+    /** 万象 + 雾凇合并成一张卡：每种方案一行，省掉两张卡右边的空白。 */
+    function distsCard() {
+      const st = S.status || {};
+      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
+      return ui.card('拼音方案', el('div', {}, [
+        // 安装步骤只在顶部状态卡说一遍，这里只交代「为什么按钮点不动」
+        !envOk ? el('div', {
+          class: 'warn-box', style: 'margin-bottom:10px',
+          text: st.squirrelDeployable
+            ? '按钮已锁：当前鼠须管缺 lua 扩展，升级后可用（见上方状态卡）。'
+            : '按钮已锁：装好鼠须管（含添加输入法）后才能安装，步骤见上方状态卡。',
+        }) : null,
+        wanxiangRow(),
+        el('div', { style: 'height:1px; background:var(--border); margin:10px 0' }),
+        riceRow(),
+        el('div', { class: 'muted', style: 'margin-top:10px', text: '下载后解压进 ~/Library/Rime 并自动部署，压缩包不留。万象走官方整包，雾凇直接跟 main 分支；两套共用目录、可并存，装谁谁置顶，切回需重装一次。*.custom.yaml 与 *.userdb 不覆盖。' }),
+      ]));
+    }
+
+    /** 一行：方案名 + 下拉 + 安装/检查按钮 + 状态（右侧空白收进状态列）。 */
+    function distRow(label, sel, installBtn, checkBtn, stateLine, upstreamLine) {
+      return el('div', {
+        style: 'display:flex; align-items:center; gap:8px; flex-wrap:wrap',
+      }, [
+        el('span', { style: 'width:32px; flex:none; font-weight:600', text: label }),
+        sel,
+        installBtn,
+        checkBtn,
+        el('div', { style: 'flex:1; min-width:220px' }, [stateLine, upstreamLine]),
+      ]);
+    }
+
+    function distStateLine(text) {
+      return el('div', { class: 'muted', style: 'margin-bottom:2px', text });
+    }
+
+    /** 万象行：版本下拉 + 安装 + 检查。 */
+    function wanxiangRow() {
       const st = S.status || {};
       const editions = (S.appearance && S.appearance.wanxiangEditions) || [];
       const w = S.wanxiang;
       const installed = !!(st.wanxiangSchema || (w && w.installed));
       const upd = !!(w && !w.remoteError && w.upToDate === false);
       const editionId = editions.some((e) => e.id === S.wanxiangEdition) ? S.wanxiangEdition : 'base';
+      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
 
       const sel = el('select', {
         style: 'max-width:300px',
         on: { change: (e) => { S.wanxiangEdition = e.target.value; render(); } },
       }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
-
-      // 鼠须管不在位（或没带 lua）时装了也加载不了，直接锁按钮
-      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
       const installBtn = el('button', {
         class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button',
-        disabled: !envOk,
-        text: !installed ? '⬇ 安装万象拼音' : (upd ? '⬆ 更新万象拼音' : '重新安装'),
+        type: 'button', disabled: !envOk,
+        text: !installed ? '⬇ 安装' : (upd ? '⬆ 更新' : '重新安装'),
         title: !installed
-          ? '下载整包并铺进 ~/Library/Rime，装完自动重新部署'
+          ? '下载官方整包并铺进 ~/Library/Rime，装完自动重新部署'
           : upd
             ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击更新`
             : '已安装：可换发行版重装，或用同一版本强制重装',
@@ -206,36 +236,19 @@ export default {
       });
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
-        text: S.checkingWanxiang ? '⏳ 检测中…' : '⟳ 检查万象版本',
+        text: S.checkingWanxiang ? '⏳ 检测中…' : '⟳ 检查',
         disabled: S.checkingWanxiang,
         on: { click: () => checkWanxiang(true) },
       });
-
       const schemaId = st.wanxiangSchema || (w && w.schema) || '';
-      const stateLine = installed
-        ? el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已安装：${schemaId}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}` })
-        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。' });
-      return ui.card('万象拼音', el('div', {}, [
-        el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
-        stateLine,
-        // 安装步骤只在顶部状态卡说一遍，这里只交代「为什么按钮点不动」
-        !envOk ? el('div', {
-          class: 'warn-box', style: 'margin-top:var(--space-2)',
-          text: st.squirrelDeployable
-            ? '按钮已锁：当前鼠须管缺 lua 扩展，升级后可用（见上方状态卡）。'
-            : '按钮已锁：装好鼠须管（含添加输入法）后才能安装万象，步骤见上方状态卡。',
-        }) : null,
-        wanxiangUpstreamLine(),
-        el('div', { class: 'muted section', text: '下载后解压进 ~/Library/Rime，装完自动重新部署，压缩包不留。' }),
-        el('div', { class: 'muted', text: '你的 *.custom.yaml 与 *.userdb 不会被覆盖，其余同名文件直接覆盖。' }),
-      ]));
+      const stateLine = distStateLine(installed
+        ? `已安装：${schemaId}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}`
+        : '未安装');
+      return distRow('万象', sel, installBtn, checkBtn, stateLine, wanxiangUpstreamLine());
     }
 
-    /**
-     * 雾凇拼音（整包）：iDvel/rime-ice 的方案 + 词库 + lua + opencc。
-     * 与万象铺的是同一个 ~/Library/Rime：两套方案都留在选单里，装谁就把谁置顶。
-     */
-    function riceCard() {
+    /** 雾凇行：主方案下拉 + 安装 + 检查。 */
+    function riceRow() {
       const st = S.status || {};
       const schemes = (S.appearance && S.appearance.riceSchemes) || [];
       const r = S.rice;
@@ -248,43 +261,28 @@ export default {
         style: 'max-width:300px',
         on: { change: (e) => { S.riceScheme = e.target.value; render(); } },
       }, schemes.map((e) => el('option', { value: e.id, text: e.label, selected: schemeId === e.id })));
-
       const installBtn = el('button', {
         class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button',
-        disabled: !envOk,
-        text: !installed ? '⬇ 安装雾凇拼音' : (upd ? '⬆ 更新雾凇拼音' : '重新安装'),
+        type: 'button', disabled: !envOk,
+        text: !installed ? '⬇ 安装' : (upd ? '⬆ 更新' : '重新安装'),
         title: !installed
-          ? '下载整包并铺进 ~/Library/Rime，装完自动重新部署'
+          ? '拉取 main 分支最新快照并铺进 ~/Library/Rime'
           : upd
-            ? `上游有新词库${r.latest ? `（${r.latest}）` : ''}，点击更新`
+            ? `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击更新`
             : '已安装：可换主方案重装，或用同一版本强制重装',
         on: { click: () => installRice(schemeId) },
       });
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
-        text: S.checkingRice ? '⏳ 检测中…' : '⟳ 检查雾凇版本',
+        text: S.checkingRice ? '⏳ 检测中…' : '⟳ 检查',
         disabled: S.checkingRice,
         on: { click: () => checkRice(true) },
       });
-
       const schemaId = st.riceSchema || (r && r.schema) || '';
-      const stateLine = installed
-        ? el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已安装：${schemaId}${st.riceVersion ? `（词库 ${st.riceVersion}）` : ''}` })
-        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。' });
-      return ui.card('雾凇拼音', el('div', {}, [
-        el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
-        stateLine,
-        !envOk ? el('div', {
-          class: 'warn-box', style: 'margin-top:var(--space-2)',
-          text: st.squirrelDeployable
-            ? '按钮已锁：当前鼠须管缺 lua 扩展，升级后可用（见上方状态卡）。'
-            : '按钮已锁：装好鼠须管（含添加输入法）后才能安装，步骤见上方状态卡。',
-        }) : null,
-        riceUpstreamLine(),
-        el('div', { class: 'muted section', text: '直接拉 main 分支快照（不依赖 release），解压进 ~/Library/Rime 后自动重新部署，压缩包不留。' }),
-        el('div', { class: 'muted', text: '与万象共用同一目录，可并存：装谁就把谁置顶；切回另一套要重装一次（同名文件会被覆盖），*.custom.yaml 与 *.userdb 不覆盖。' }),
-      ]));
+      const stateLine = distStateLine(installed
+        ? `已安装：${schemaId}${st.riceVersion ? `（词库 ${st.riceVersion}）` : ''}`
+        : '未安装');
+      return distRow('雾凇', sel, installBtn, checkBtn, stateLine, riceUpstreamLine());
     }
 
     /** 雾凇上游版本结论行（null = 还在查）。 */
