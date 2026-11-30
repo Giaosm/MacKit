@@ -22,13 +22,10 @@ const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const LOG_TAIL_BYTES = 128 * 1024;
 const STATUS_CACHE_MS = 2_000;
 
-/** GitHub API 未认证只有 60 次/小时，很容易撞 403；直接读 releases/latest 页面。 */
+// API 未认证限流 60/h，改读 releases 页面
 const RELEASE_PAGE_URL = 'https://github.com/LibreSpark/LibreTV/releases/latest';
 const RELEASE_DOWNLOAD_BASE = 'https://github.com/LibreSpark/LibreTV/releases/download';
-/** `libretv-2.24.0-standalone.tar.gz` */
-const ASSET_RE = /^libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz$/;
-/** 从 releases 页面的 HTML 里抠资产名（页面里是完整路径/链接，不能锚定首尾） */
-const ASSET_NAME_RE = /libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz/;
+const ASSET_RE = /libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz/;
 /** 只认纯数字版本目录名（自己解压出来的），避免把别的东西当版本 */
 const VERSION_DIR_RE = /^\d+(?:\.\d+)*$/;
 
@@ -248,7 +245,6 @@ function runNet(ctx, desc, args, extra = {}) {
   return exec.runLogged(ctx, desc, 'curl', args, { timeoutMs: DOWNLOAD_TIMEOUT_MS, ...extra });
 }
 
-/** HEAD 一下资产链接取大小；拿不到就当 0，不影响安装。 */
 async function probeAssetSize(url) {
   try {
     const res = await exec.run('curl', ['-sSIL', '--max-time', '30', url], { timeoutMs: 45_000 });
@@ -258,13 +254,12 @@ async function probeAssetSize(url) {
   } catch { return 0; }
 }
 
-/** 查最新 release：版本号 + standalone 包地址 + SHA256SUMS 地址。
- *  走 releases/latest 页面而不是 GitHub API：未认证 API 60 次/小时，共用出口 IP 时很容易撞 403。 */
+// 从 releases 页面解析版本与资产，避开 API 限流
 async function fetchLatestRelease(ctx) {
   ctx.log('info', '正在查询 LibreTV 最新版本…');
   let res;
   try {
-    // 页面有 15 万字节 HTML，不能走 runLogged 逐行写日志，否则任务日志被刷爆
+    // 页面约 15 万字节，不能逐行写日志
     res = await exec.run('curl', ['-fsSL', '--max-time', '60', RELEASE_PAGE_URL], { timeoutMs: 90_000 });
     if (res.code !== 0) {
       throw new AppError(ERR.NET_UNREACHABLE, '查询最新版本失败', paths.tailLines(res.stderr || res.stdout));
@@ -274,10 +269,10 @@ async function fetchLatestRelease(ctx) {
     throw new AppError(ERR.NET_UNREACHABLE, '查询最新版本失败', err && err.detail);
   }
   const html = String(res.stdout || '');
-  const assetHit = ASSET_NAME_RE.exec(html);
+  const assetHit = ASSET_RE.exec(html);
   if (!assetHit) {
     throw new AppError(ERR.PARSE_FAILED, '未能在 releases 页面找到 standalone 包',
-      `${RELEASE_PAGE_URL} 里没有匹配 ${ASSET_NAME_RE.source}`);
+      `${RELEASE_PAGE_URL} 里没有匹配 ${ASSET_RE.source}`);
   }
   const version = assetHit[1];
   const assetName = assetHit[0];

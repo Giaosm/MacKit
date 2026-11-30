@@ -318,7 +318,7 @@ function parseFirstSchema(text) {
   return m ? m[1] : null;
 }
 
-/** 从 user.yaml 的 var: 块里取 librime 记录的最后一次选中方案（F4 / Ctrl+~ 切换的产物）。 */
+// F4 切换结果写在 user.yaml 的 var 块里
 function parseSelectedSchema(text) {
   const lines = String(text == null ? '' : text).split(/\r?\n/);
   const varIdx = lines.findIndex((l) => /^var\s*:/.test(l));
@@ -334,8 +334,7 @@ function parseSelectedSchema(text) {
   return null;
 }
 
-/** 当前生效的输入方案：user.yaml（F4 切换结果）→ build/default.yaml → default.custom.yaml；
- *  置顶只改 schema_list，与 F4 切换不同步，所以必须先读 user.yaml。都读不到 → null（两套发行版下不能瞎猜）。 */
+// F4 结果优先，其次才是置顶配置
 function readCurrentSchema() {
   return parseSelectedSchema(readTextSafe(paths.RIME_USER_YAML))
       || parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
@@ -596,10 +595,7 @@ function writeGrammarPatch(schema, enabled) {
   paths.writeText(file, `${lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '')}\n`);
 }
 
-/** 把开关同步到编译产物 build/<schema>.schema.yaml。
- *  Rime 的 --reload 只重编译源文件有变化的方案；只改 *.custom.yaml 时 build 不刷新，
- *  而且万象/雾凇互覆 default.yaml 后雾凇方案会编译失败。直接改编译产物保证本次开关立即生效；
- *  *.custom.yaml 仍是长期配置，之后成功重建时会沿用同一结果。 */
+// --reload 不重编译只改 custom.yaml 的方案；互覆 default.yaml 后 --build 也会失败，直接同步产物
 function syncBuiltGrammar(schema, enabled) {
   const file = path.join(paths.RIME_DIR, 'build', `${schema}.schema.yaml`);
   const raw = readTextSafe(file);
@@ -853,7 +849,6 @@ function ensureSchemaVisible(ctx, schema, label) {
   }
 }
 
-/** 从 schema_list 里删掉指定方案，返回新文本；没匹配返回 null。 */
 function removeSchemaFromList(text, schema) {
   const lines = String(text == null ? '' : text).split('\n');
   const head = lines.findIndex((l) => /^\s*schema_list\s*:/.test(l));
@@ -874,8 +869,7 @@ function removeSchemaFromList(text, schema) {
   return removed ? out.join('\n') : null;
 }
 
-/** 关闭方案：只从方案选单移除，本地方案文件一律保留，随时可再启用。 */
-function disableSchema(ctx, schema) {
+function disableSchema(schema) {
   const custom = rimePath('default.custom.yaml');
   const raw = readTextSafe(custom);
   let next = raw === null ? null : removeSchemaFromList(raw, schema);
@@ -888,7 +882,6 @@ function disableSchema(ctx, schema) {
   const remaining = String(next).split('\n').filter((l) => /^\s*-\s*schema:/.test(l)).length;
   if (!remaining) throw new AppError(ERR.FORBIDDEN, '至少保留一个拼音方案', '先启用另一个方案，再关闭当前方案');
   paths.writeText(custom, next);
-  ctx.log('ok', `default.custom.yaml 的 schema_list 已移除 ${schema}（本地文件保留）`);
 }
 
 // —— 雾凇拼音（iDvel/rime-ice，直接跟 main）——
@@ -974,16 +967,56 @@ function peelSingleTopDir(dir) {
 
 const DEPLOY_STEP = { id: 'deploy', title: '重新部署', run: async (ctx) => { await deployRime(ctx); } };
 
+function pickWanxiangEdition(wanted) {
+  const key = String(wanted == null ? '' : wanted).trim();
+  return WANXIANG_EDITIONS[WANXIANG_EDITIONS[key] ? key : 'base'];
+}
+
+function pickRiceSchema(wanted) {
+  const key = String(wanted == null ? '' : wanted).trim();
+  return RICE_SCHEMA_IDS.includes(key) ? key : 'rime_ice';
+}
+
+function schemaToggleSteps(enable, schema, name, dist) {
+  return [
+    {
+      id: 'check', title: enable ? '检查本地方案' : '检查方案选单',
+      run: async (ctx) => {
+        requireSquirrel(ctx);
+        if (enable) {
+          if (!paths.exists(rimePath(schema + '.schema.yaml'))) {
+            throw new AppError(ERR.NOT_FOUND, `本地没有 ${schema} 的方案文件`,
+              `先装一次${dist}，之后启用就不用再下载了`);
+          }
+        } else if (!listedSchemas().includes(schema)) {
+          throw new AppError(ERR.SKIP, '该方案不在选单里', '无需关闭');
+        }
+        ctx.log('info', `目标方案：${name}`);
+      },
+    },
+    {
+      id: 'schemalist', title: enable ? '加入方案选单' : '从方案选单移除',
+      run: async (ctx) => {
+        if (enable) {
+          ensureSchemaVisible(ctx, schema, dist);
+          ctx.log('info', '未下载整包');
+        } else {
+          disableSchema(schema);
+          ctx.log('ok', `已从方案选单移除 ${schema}（本地文件保留）`);
+        }
+      },
+    },
+    DEPLOY_STEP,
+  ];
+}
+
 const actions = {
-  /** 安装 / 更新万象拼音（整包发行版）：下载 zip → 解压 → 铺进 Rime 目录 → 补模型 → 重新部署。
-   *  包里自带的 default.yaml 会接管方案选单。 */
+  /** 下载整包 → 铺进 Rime → 部署 */
   install_wanxiang: {
     title: '安装/更新万象拼音',
     destructive: true,
     steps: (params) => {
-      const wanted = String(params.edition == null ? '' : params.edition).trim();
-      const editionId = WANXIANG_EDITIONS[wanted] ? wanted : 'base';
-      const edition = WANXIANG_EDITIONS[editionId];
+      const edition = pickWanxiangEdition(params.edition);
       return [
         {
           id: 'check', title: '检查运行环境',
@@ -1057,75 +1090,32 @@ const actions = {
     },
   },
 
-  /** 仅启用本地已有的万象发行版：只改方案选单，不下载整包。 */
   enable_wanxiang: {
     title: '启用万象方案',
     destructive: false,
     steps: (params) => {
-      const wanted = String(params.edition == null ? '' : params.edition).trim();
-      const editionId = WANXIANG_EDITIONS[wanted] ? wanted : 'base';
-      const edition = WANXIANG_EDITIONS[editionId];
-      return [
-        {
-          id: 'check', title: '检查本地方案',
-          run: async (ctx) => {
-            requireSquirrel(ctx);
-            if (!paths.exists(rimePath(edition.schema + '.schema.yaml'))) {
-              throw new AppError(ERR.NOT_FOUND, `本地没有 ${edition.schema} 的方案文件`,
-                '先装一次这个发行版，之后启用就不用再下载了');
-            }
-            ctx.log('info', `目标方案：${WANXIANG_SCHEMA_NAMES[edition.schema] || edition.label}`);
-          },
-        },
-        {
-          id: 'schemalist', title: '加入方案选单',
-          run: async (ctx) => {
-            ensureSchemaVisible(ctx, edition.schema, '万象拼音');
-            ctx.log('ok', `已把 ${edition.schema} 加入方案选单并置顶（未下载整包）`);
-          },
-        },
-        DEPLOY_STEP,
-      ];
+      const edition = pickWanxiangEdition(params.edition);
+      return schemaToggleSteps(true, edition.schema,
+        WANXIANG_SCHEMA_NAMES[edition.schema] || edition.label, '万象拼音');
     },
   },
 
-  /** 关闭万象方案：只从方案选单移除，本地文件保留，随时可再启用。 */
   disable_wanxiang: {
     title: '关闭万象方案',
     destructive: false,
     steps: (params) => {
-      const wanted = String(params.edition == null ? '' : params.edition).trim();
-      const editionId = WANXIANG_EDITIONS[wanted] ? wanted : 'base';
-      const edition = WANXIANG_EDITIONS[editionId];
-      return [
-        {
-          id: 'check', title: '检查方案选单',
-          run: async (ctx) => {
-            requireSquirrel(ctx);
-            if (!listedSchemas().includes(edition.schema)) throw new AppError(ERR.SKIP, '该方案不在选单里', '无需关闭');
-            ctx.log('info', `目标方案：${WANXIANG_SCHEMA_NAMES[edition.schema] || edition.label}`);
-          },
-        },
-        {
-          id: 'schemalist', title: '从方案选单移除',
-          run: async (ctx) => {
-            disableSchema(ctx, edition.schema);
-            ctx.log('info', '本地方案文件未删除，随时可以再启用');
-          },
-        },
-        DEPLOY_STEP,
-      ];
+      const edition = pickWanxiangEdition(params.edition);
+      return schemaToggleSteps(false, edition.schema,
+        WANXIANG_SCHEMA_NAMES[edition.schema] || edition.label, '万象拼音');
     },
   },
 
-  /** 安装 / 更新雾凇拼音：拉 main 分支快照 zip → 解压 → 铺进 Rime 目录 → 记基线 → 置顶方案 → 重新部署。
-   *  与万象共用 ~/Library/Rime，装完两套方案都在选单里，切换靠 F4，不删对方文件。 */
+  /** 拉 main 快照 → 铺进 Rime → 记基线 → 部署 */
   install_rice: {
     title: '安装/更新雾凇拼音',
     destructive: true,
     steps: (params) => {
-      const wanted = String(params.schema == null ? '' : params.schema).trim();
-      const schema = RICE_SCHEMA_IDS.includes(wanted) ? wanted : 'rime_ice';
+      const schema = pickRiceSchema(params.schema);
       const label = RICE_SCHEMA_NAMES[schema];
       return [
         {
@@ -1195,63 +1185,21 @@ const actions = {
     },
   },
 
-  /** 仅启用本地已有的雾凇方案：首次安装时 8 个方案文件就全铺好了，
-   *  之后再启用别的方案只改 default.custom.yaml 并部署，不重复下载整包。 */
   enable_rice: {
     title: '启用雾凇方案',
     destructive: false,
     steps: (params) => {
-      const wanted = String(params.schema == null ? '' : params.schema).trim();
-      const schema = RICE_SCHEMA_IDS.includes(wanted) ? wanted : 'rime_ice';
-      return [
-        {
-          id: 'check', title: '检查本地方案',
-          run: async (ctx) => {
-            requireSquirrel(ctx);
-            if (!paths.exists(rimePath(schema + '.schema.yaml'))) {
-              throw new AppError(ERR.NOT_FOUND, `本地没有 ${schema} 的方案文件`,
-                '先装一次雾凇拼音，之后启用其他方案就不用再下载了');
-            }
-            ctx.log('info', `目标方案：${RICE_SCHEMA_NAMES[schema]}（雾凇）`);
-          },
-        },
-        {
-          id: 'schemalist', title: '加入方案选单',
-          run: async (ctx) => {
-            ensureSchemaVisible(ctx, schema, '雾凇拼音');
-            ctx.log('ok', `已把 ${schema} 加入方案选单并置顶（未下载整包）`);
-          },
-        },
-        DEPLOY_STEP,
-      ];
+      const schema = pickRiceSchema(params.schema);
+      return schemaToggleSteps(true, schema, RICE_SCHEMA_NAMES[schema], '雾凇拼音');
     },
   },
 
-  /** 关闭雾凇方案：只从方案选单移除，本地文件保留，随时可再启用。 */
   disable_rice: {
     title: '关闭雾凇方案',
     destructive: false,
     steps: (params) => {
-      const wanted = String(params.schema == null ? '' : params.schema).trim();
-      const schema = RICE_SCHEMA_IDS.includes(wanted) ? wanted : 'rime_ice';
-      return [
-        {
-          id: 'check', title: '检查方案选单',
-          run: async (ctx) => {
-            requireSquirrel(ctx);
-            if (!listedSchemas().includes(schema)) throw new AppError(ERR.SKIP, '该方案不在选单里', '无需关闭');
-            ctx.log('info', `目标方案：${RICE_SCHEMA_NAMES[schema]}（雾凇）`);
-          },
-        },
-        {
-          id: 'schemalist', title: '从方案选单移除',
-          run: async (ctx) => {
-            disableSchema(ctx, schema);
-            ctx.log('info', '本地方案文件未删除，随时可以再启用');
-          },
-        },
-        DEPLOY_STEP,
-      ];
+      const schema = pickRiceSchema(params.schema);
+      return schemaToggleSteps(false, schema, RICE_SCHEMA_NAMES[schema], '雾凇拼音');
     },
   },
 
@@ -1265,8 +1213,7 @@ const actions = {
     ],
   },
 
-  /** 启用 / 停用某个拼音方案的语法模型：只改 <schema>.custom.yaml 的 patch.grammar，再部署。
-   *  不动方案包本体 —— 否则下次更新整包就被覆盖回去了。 */
+  /** 只改 <schema>.custom.yaml 的 patch.grammar，不动方案包 */
   toggle_grammar: {
     title: '启用/停用语法模型',
     destructive: false,
@@ -1415,10 +1362,8 @@ function statusSnapshot() {
   };
 }
 
-// 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 4 布局 + 皮肤来源 + 万象发行版。
 async function queryAppearance() {
-  // 与 installedSchemes() 同口径：文件在盘上不等于「装了」，还必须进方案选单。
-  // 雾凇整包把 8 个方案文件都铺了，但选单里只有用户留下的那几个。
+  // installed=在选单里；ready=本地文件齐全
   const listed = new Set(listedSchemas());
   const isInstalled = (schema) => listed.has(schema) && paths.exists(rimePath(schema + '.schema.yaml'));
   return {
@@ -1427,13 +1372,11 @@ async function queryAppearance() {
     currentSchema: readCurrentSchema(),
     layouts: LAYOUTS.map((l) => ({ ...l })),
     grammarModels: readGrammarModels(),
-    // 万象发行版：installed=已在选单/启用；ready=主方案文件已在本地（启用不必再下载）
     wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({
       id, label: e.label, schema: e.schema,
       installed: isInstalled(e.schema),
       ready: paths.exists(rimePath(e.schema + '.schema.yaml')),
     })),
-    // 雾凇可选主方案：installed=已在选单/启用；ready=本地已有快照文件（启用不必再下载）
     riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({
       id, label, installed: isInstalled(id),
       ready: paths.exists(RICE_BASELINE) && paths.exists(rimePath(id + '.schema.yaml')),
