@@ -8,6 +8,21 @@
 
 ## 未发布
 
+### 移除备份中心 / WebDAV（2026-12-01）
+- 删除 `lib/backup.js`、`lib/webdav.js`、`views/backups.js`、`views/backups-webdav.js`，
+  一并清掉 server 路由与 DAV 错误码、store 的 `webdav.json` 读写、`paths.WEBDAV_JSON`、
+  侧边栏入口与图标、README / 卸载脚本里的相关说明。
+- `~/.mackit/webdav.json` 是用户数据，不随代码一起删。
+
+### 语法模型按方案独立开关（2026-12-01）
+- 一个 `.gram` 文件是共享的，但「用不用」写在各方案自己的配置里：万象包内自带 `grammar:`，雾凇默认没有。
+  「语法模型」卡片现在列出所有已装拼音方案，每个一行开关，并标明来源（方案自带 / 用户补丁 / 未启用）。
+- 开关只改 `<方案>.custom.yaml` 的 `patch.grammar`，不动方案包本体 —— 否则更新整包就把开关冲掉了。
+  开启写完整参数块，关闭写 `grammar: null`。
+- 两种写法都用 `rime_deployer` 在临时目录实跳过：`patch` 能给没有 `grammar` 的方案**新增**该段，
+  `grammar: null` 能把方案自带的 `grammar` 段整段删掉（`{}` 会留个空 map，不如 null 干净）。
+- 新增 `GET /api/rime/grammar`（纯本地读取，不需要 UI 触发 guard）与 `toggle_grammar` 任务。
+
 ### 恢复雾凇拼音，与万象并存可切换（2026-12-01）
 - 新增雾凇拼音（iDvel/rime-ice）安装：**直接拉 main 分支快照**（`codeload .../zip/refs/heads/main`），
   不走 release —— 官方正式包停在 `2026.06.30`（半年不发版），`nightly` 又是不在 release 列表里的隐藏 tag，

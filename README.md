@@ -10,7 +10,6 @@ macOS 日常维护工具箱：本地 Node 服务 + 网页界面，点鼠标就�
 | **Rime 输入法** | 装 / 更新万象拼音（官方整包）与雾凇拼音（跟 main 分支），两套可并存切换，换皮肤布局 |
 | **应用解隔离** | 批量去掉 App 的 quarantine 标记（解决「已损坏 / 打不开」） |
 | **LibreTV** | 下载官方预构建包并常驻运行（不内置任何点播源） |
-| **备份中心** | 把配置备份到自己的 WebDAV，换机器一键恢复 |
 
 MacKit 自身更新在**顶栏右侧的版本胶囊**上（`更新（N）` / `已是最新` / `检查更新`）。
 
@@ -35,14 +34,6 @@ git clone https://github.com/Giaosm/MacKit.git
 - 移动 / 改名目录后，在新位置重新双击一次 `install.command`，数据不受影响。
 - 只想临时用：直接双击 `app/MacKit.command`，不装 app。
 
-## 换新电脑：把配置搬过来
-
-1. 新机器上打开 MacKit → **备份中心** → 填**同一个** WebDAV 地址与账号；
-2. 在记录列表里点那条备份的「恢复」。
-
-会恢复：Git 全局配置、钥匙串里的 GitHub 凭据、Rime 配置 / 已装模型清单 / **用户词典**（自造词，唯一无法重建的数据）。
-不会恢复：LibreTV 的端口与访问密码、WebDAV 凭据本身（要在新机器重填）、MacKit 自己的设置。
-
 ## 关闭
 
 - **关闭服务**：界面右上角按钮，后台服务停下，可以放心关标签页。
@@ -57,7 +48,7 @@ git clone https://github.com/Giaosm/MacKit.git
 
 ## 数据在哪
 
-都在 `~/.mackit/`：`runtime.json`（端口 / pid）、`logs/`、`history/`、`cache/`、`server.out`（服务日志）、`app-launch.log`（启动记录，启动失败先看它）、`webdav.json`（凭据，600）。
+都在 `~/.mackit/`：`runtime.json`（端口 / pid）、`logs/`、`history/`、`cache/`、`server.out`（服务日志）、`app-launch.log`（启动记录，启动失败先看它）。
 
 安装只写两处：`/Applications/MacKit.app` 和 `~/.mackit/`。
 

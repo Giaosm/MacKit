@@ -40,6 +40,7 @@ export default {
       rice: cacheFresh(riceCache) ? riceCache.value : null,
       checkingRice: false,
       riceScheme: 'rime_ice',
+      grammar: null,
     };
     /** 上游是否明确「有新版」：只有这种情况才允许点更新（与 LibreTV 一致）。 */
     const hasNew = (u) => !!(u && !u.remoteError && u.upToDate === false);
@@ -56,10 +57,11 @@ export default {
       body.innerHTML = '';
       body.append(el('div', { class: 'view-loading', text: '正在读取 Rime 状态…' }));
       try {
-        const [status, skins, appearance] = await Promise.all([
-          api('GET', '/api/rime/status'), api('GET', '/api/rime/skins'), api('GET', '/api/rime/appearance'),
+        const [status, skins, appearance, grammar] = await Promise.all([
+          api('GET', '/api/rime/status'), api('GET', '/api/rime/skins'),
+          api('GET', '/api/rime/appearance'), api('GET', '/api/rime/grammar'),
         ]);
-        S.status = status; S.skins = skins; S.appearance = appearance;
+        S.status = status; S.skins = skins; S.appearance = appearance; S.grammar = grammar;
         // appliedXxx = 配置里**正在生效**的值（决定「当前使用」徽章）；
         if (status.currentSkin) S.appliedSkin = status.currentSkin;
         if (status.currentLayout) {
@@ -462,11 +464,63 @@ export default {
         on: { click: () => checkGrammarUpstream(true) },
       });
 
+      const schemes = (S.grammar && S.grammar.schemes) || [];
       return ui.card('语法模型', el('div', {}, [
         el('div', { class: 'row' }, [modelBtn, checkBtn, modelLine]),
         grammarUpstreamLine(),
-        el('div', { class: 'muted section', text: '万象方案自带 grammar 配置，模型就位即生效；没装也能打字，只是少了整句语法增强。' }),
+        el('div', { class: 'muted section', text: '模型只有一个文件，但「用不用」按方案单独开关：万象自带 grammar，雾凇默认没有。' }),
+        el('div', { class: 'muted section', style: 'margin-top:var(--space-3)', text: '按方案开关（只改 <方案>.custom.yaml 的 patch.grammar，不动方案包本体）' }),
+        schemes.length
+          ? el('div', {}, schemes.map((sc) => grammarSwitch(sc)))
+          : el('div', { class: 'muted', text: '还没有安装拼音方案，装一套后这里会出现开关。' }),
       ]));
+    }
+
+    /** 单个拼音方案的语法模型开关。 */
+    function grammarSwitch(sc) {
+      const on = !!sc.enabled;
+      const builtin = sc.source === 'builtin';
+      const note = ({
+        builtin: '方案自带',
+        custom: '已启用（用户补丁）',
+        'custom-off': '已停用（用户补丁）',
+        none: '未启用',
+      })[sc.source] || '';
+      const btn = el('button', {
+        class: 'btn' + (on ? '' : ' btn--primary'),
+        type: 'button',
+        text: on ? '停用' : '启用',
+        title: on
+          ? (builtin ? '写 grammar: null 覆盖方案自带的 grammar（方案包不动，更新整包不会还原）' : '删掉用户补丁里的 grammar 段')
+          : '为该方案补上 grammar 段并重新部署',
+        on: { click: () => toggleGrammar(sc) },
+      });
+      return el('div', {
+        class: 'row',
+        style: 'justify-content:space-between; align-items:center; gap:var(--space-3); margin-top:var(--space-2)',
+      }, [
+        el('div', {}, [
+          el('div', { text: sc.name }),
+          el('div', { class: 'muted', style: 'font-size:12px', text: `${sc.distName} · ${note}` }),
+        ]),
+        btn,
+      ]);
+    }
+
+    async function toggleGrammar(sc) {
+      const enable = !sc.enabled;
+      const ok = await ui.confirmDialog({
+        title: enable ? '启用语法模型' : '停用语法模型',
+        confirmLabel: enable ? '启用' : '停用',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将${enable ? '启用' : '停用'}「${sc.name}」的语法模型，并重新部署。` }),
+          el('p', { class: 'muted section', text: enable
+            ? '把 grammar 段写进该方案的用户补丁；模型文件已下载才有效果。'
+            : '写 grammar: null 覆盖方案里的 grammar 段，方案包本体不动，更新整包不会还原。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'toggle_grammar', { schema: sc.id, enabled: enable }); } catch { /* runTask 已 toast */ }
     }
 
     // 皮肤网格
@@ -714,9 +768,11 @@ export default {
       if (!t || t.module !== 'rime') return;
       const modelChanged = t.action === 'install_grammar' && t.status === 'ok';
       const wanxiangChanged = t.action === 'install_wanxiang' && t.status === 'ok';
+      const riceChanged = t.action === 'install_rice' && t.status === 'ok';
       // 结论和缓存一起作废，load() 会自动复检（否则刚更新完还挂着「有新版本」）
       if (modelChanged || wanxiangChanged) { S.grammarUpstream = null; grammarUpstreamCache = { at: 0, value: null }; }
       if (wanxiangChanged) { S.wanxiang = null; wanxiangCache = { at: 0, value: null }; }
+      if (riceChanged) { S.rice = null; riceCache = { at: 0, value: null }; }
       await load();
     });
 

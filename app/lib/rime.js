@@ -439,6 +439,119 @@ const GRAMMAR_MODEL_URL = `https://github.com/${GRAMMAR_REPO}/releases/download/
 const GRAMMAR_RELEASE_API = `https://api.github.com/repos/${GRAMMAR_REPO}/releases/tags/LTS`;
 function grammarModelPath() { return paths.RIME_DIR + '/' + GRAMMAR_MODEL_NAME; }
 
+// —— 语法模型开关（按方案独立）——
+// 模型文件是共享的一个 .gram，但「用不用」写在每个方案自己的配置里：
+//   · 万象包内 wanxiang.schema.yaml 自带 grammar 段 → 默认就吃模型
+//   · 雾凇的 rime_ice.schema.yaml 没有 grammar 段 → 模型在也不会读
+// 用 rime_deployer 在临时目录实测过两种写法都生效：
+//   · patch 能为没有 grammar 的方案**新增**该段
+//   · `grammar: null` 能把方案自带的 grammar 段整段删掉（比 `{}` 干净）
+const GRAMMAR_PARAMS = Object.freeze([
+  ['language', 'wanxiang-lts-zh-hans'],
+  ['collocation_max_length', 6],
+  ['collocation_min_length', 2],
+  ['collocation_penalty', -14],
+  ['non_collocation_penalty', -6],
+  ['weak_collocation_penalty', -100],
+  ['rear_penalty', -18],
+]);
+
+/** 当前装着的拼音主方案（万象 + 雾凇；依赖方案不算）。 */
+function installedSchemes() {
+  const out = [];
+  for (const id of WANXIANG_SCHEMA_IDS) {
+    if (paths.exists(rimePath(id + '.schema.yaml'))) {
+      out.push({ id, name: WANXIANG_SCHEMA_NAMES[id], dist: 'wanxiang', distName: '万象' });
+    }
+  }
+  for (const id of RICE_SCHEMA_IDS) {
+    if (paths.exists(rimePath(id + '.schema.yaml'))) {
+      out.push({ id, name: RICE_SCHEMA_NAMES[id], dist: 'rice', distName: '雾凇' });
+    }
+  }
+  return out;
+}
+
+/** 用户补丁里 patch.grammar 的状态：present + off（`null` / `{}` 视为关闭）。 */
+function customGrammarPatch(text) {
+  if (text === null) return { present: false, off: false };
+  const lines = String(text).split('\n');
+  let patchIndent = null;
+  for (const line of lines) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = /^\s*/.exec(line)[0].length;
+    if (patchIndent === null) {
+      if (/^\s*patch\s*:\s*(?:#.*)?$/.test(line)) patchIndent = indent;
+      continue;
+    }
+    if (indent <= patchIndent) break;   // 出了 patch 段
+    const m = /^\s*grammar\s*:\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const value = m[1].replace(/\s+#.*$/, '').trim();
+    return { present: true, off: value === 'null' || value === '~' || value === '{}' };
+  }
+  return { present: false, off: false };
+}
+
+/** 方案是否启用语法模型：用户补丁优先，其次看方案包自带的 grammar 段。 */
+function grammarState(schema) {
+  const custom = customGrammarPatch(readTextSafe(rimePath(schema + '.custom.yaml')));
+  if (custom.present) return { enabled: !custom.off, source: custom.off ? 'custom-off' : 'custom' };
+  const builtin = /^grammar\s*:/m.test(readTextSafe(rimePath(schema + '.schema.yaml')) || '');
+  return { enabled: builtin, source: builtin ? 'builtin' : 'none' };
+}
+
+/** 重写 <schema>.custom.yaml 里的 patch.grammar；其余内容（含注释、别的补丁）原样保留。 */
+function writeGrammarPatch(schema, enabled) {
+  const file = rimePath(schema + '.custom.yaml');
+  const raw = readTextSafe(file);
+  const lines = (raw === null ? 'patch:\n' : raw).split('\n');
+
+  let patchAt = -1;
+  let patchIndent = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^(\s*)patch\s*:\s*(?:#.*)?$/.exec(lines[i]);
+    if (m) { patchAt = i; patchIndent = m[1].length; break; }
+  }
+  if (patchAt < 0) {
+    lines.push('patch:');
+    patchAt = lines.length - 1;
+    patchIndent = 0;
+  }
+
+  // 先删掉已有的 grammar 块（含它缩进更深的子行）
+  for (let i = patchAt + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    const indent = /^\s*/.exec(line)[0].length;
+    if (line.trim() !== '' && indent <= patchIndent) break;
+    if (!/^\s*grammar\s*:/.test(line)) continue;
+    lines.splice(i, 1);
+    while (i < lines.length) {
+      const sub = lines[i];
+      if (sub.trim() === '') { lines.splice(i, 1); continue; }
+      if (/^\s*/.exec(sub)[0].length > patchIndent) { lines.splice(i, 1); continue; }
+      break;
+    }
+    break;
+  }
+
+  // 再插到 patch 段的末尾（保留用户原有条目与顺序）
+  let insertAt = patchAt + 1;
+  for (let i = patchAt + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '') continue;
+    if (/^\s*/.exec(line)[0].length <= patchIndent) break;
+    insertAt = i + 1;
+  }
+  const base = ' '.repeat(patchIndent + 2);
+  const block = enabled
+    ? [`${base}grammar:`, ...GRAMMAR_PARAMS.map(([k, v]) => `${base}  ${k}: ${v}`)]
+    : [`${base}grammar: null`];
+  lines.splice(insertAt, 0, ...block);
+
+  paths.writeText(file, `${lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '')}\n`);
+}
+
 /** 安装 / 更新万象模型步骤：直接从 RIME-LMDG 官方 release 下载，不碰任何方案配置。 */
 function grammarDownloadStep() {
   return {
@@ -921,6 +1034,45 @@ const actions = {
     ],
   },
 
+  /** 启用 / 停用某个拼音方案的语法模型：只改 <schema>.custom.yaml 的 patch.grammar，再部署。
+   *  不动方案包本体 —— 否则下次更新整包就被覆盖回去了。 */
+  toggle_grammar: {
+    title: '启用/停用语法模型',
+    destructive: false,
+    steps: (params) => {
+      const schema = String(params.schema == null ? '' : params.schema).trim();
+      const enabled = params.enabled !== false;
+      return [
+        {
+          id: 'check', title: '检查运行环境',
+          run: async (ctx) => {
+            requireSquirrel(ctx);
+            const target = installedSchemes().find((s) => s.id === schema);
+            if (!target) {
+              throw new AppError(ERR.NOT_FOUND, `方案 ${schema || '（空）'} 未安装`,
+                '先在上面安装对应的拼音方案，再回来开关语法模型');
+            }
+            ctx.log('info', `目标方案：${target.name}（${target.distName}）`);
+            // 只有「开」需要模型：关的时候模型在不在无所谓，补丁照样写得进去
+            if (enabled && !paths.exists(grammarModelPath())) {
+              throw new AppError(ERR.ENV_MISSING, '还没有安装语法模型',
+                '先点「⬇ 安装万象模型」（约 400MB）；模型不在，开了也不会有语法效果');
+            }
+          },
+        },
+        {
+          id: 'patch', title: '写入方案补丁',
+          run: async (ctx) => {
+            writeGrammarPatch(schema, enabled);
+            ctx.log('ok', `已${enabled ? '启用' : '停用'}语法模型：${schema}.custom.yaml 的 patch.grammar 已${enabled ? '写入' : '置为 null'}`);
+            ctx.log('info', '方案包本体没动，更新整包不会把开关冲掉');
+          },
+        },
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
   /** 应用外观（皮肤 / 布局）——危险操作：写 squirrel.custom.yaml（confirm:true） */
   apply_appearance: {
     title: '应用外观（皮肤/布局）',
@@ -1101,6 +1253,17 @@ async function queryRice() {
   };
 }
 
+// GET /api/rime/grammar → 模型是否就位 + 每个已装拼音方案的开关状态。
+async function queryGrammar() {
+  let size = null;
+  try { size = fs.statSync(grammarModelPath()).size; } catch { /* 未安装 */ }
+  return {
+    model: { name: GRAMMAR_MODEL_NAME, installed: size !== null, size },
+    schemes: installedSchemes().map((s) => ({ ...s, ...grammarState(s.id) })),
+    checkedAt: Date.now(),
+  };
+}
+
 export default {
   id: 'rime',
   actions,
@@ -1111,5 +1274,6 @@ export default {
     grammarUpstream: queryGrammarUpstream,
     wanxiang: queryWanxiang,
     rice: queryRice,
+    grammar: queryGrammar,
   },
 };

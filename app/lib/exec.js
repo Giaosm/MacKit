@@ -89,7 +89,7 @@ const BIN_MAP = Object.freeze({
 // 允许直接以绝对路径调用的可执行。
 const ABSOLUTE_ALLOWED = Object.freeze([
   paths.SQUIRREL_BIN,
-  // Squirrel 自带的用户词典管理工具：备份中心借它把 `*.userdb` 导成文本、恢复时导入。
+  // Squirrel 自带的用户词典管理工具（保留给有需要的导出/导入场景）。
   // 参数全部由模块侧固定构造（-e/-i + 词典名 + 我们自己造的临时路径），无 HTTP 入参直通。
   paths.RIME_DICT_MANAGER,
   paths.BASH_BIN,

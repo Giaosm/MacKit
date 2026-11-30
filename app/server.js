@@ -8,7 +8,6 @@ import * as paths from './lib/paths.js';
 import * as store from './lib/store.js';
 import * as runner from './lib/runner.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
-import { DAV_ERR, urlHasCredentials, validateDavUrl } from './lib/webdav.js';
 import { parseReqUrl } from './lib/requrl.js';
 // 模块清单（web/ 下，前后端共用）：决定加载哪些模块、侧边栏有哪些入口。
 import { BACKEND_MODULES } from './web/modules.js';
@@ -68,17 +67,6 @@ function statusForCode(code) {
     case ERR.CMD_FAILED: return 502;
     case ERR.FORBIDDEN: return 403;
     case ERR.IO_ERROR: return 500;
-    // WebDAV 备份错误码（见 lib/webdav.js DAV_ERR）
-    case DAV_ERR.CONFIG: return 400;
-    case DAV_ERR.AUTH: return 401;
-    case DAV_ERR.FORBIDDEN: return 403;
-    case DAV_ERR.NOT_FOUND: return 404;
-    case DAV_ERR.UNSUPPORTED: return 405;
-    case DAV_ERR.CONFLICT: return 409;
-    case DAV_ERR.NO_SPACE: return 507;
-    case DAV_ERR.TLS: return 502;
-    case DAV_ERR.PARSE: return 502;
-    case DAV_ERR.NAME: return 422;
     default: return 500;
   }
 }
@@ -252,6 +240,7 @@ const QUERY_ROUTES = Object.freeze([
   { path: '/api/rime/skins', module: 'rime', query: 'skins' },
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
+  { path: '/api/rime/grammar', module: 'rime', query: 'grammar' },
   // 会真的去 GitHub 查一次 release（有可见的联网副作用）→ 必须由界面发起
   { path: '/api/rime/wanxiang', module: 'rime', query: 'wanxiang', guard: '查询万象拼音版本' },
   { path: '/api/rime/rice', module: 'rime', query: 'rice', guard: '查询雾凇拼音版本' },
@@ -284,8 +273,6 @@ const QUERY_ROUTES = Object.freeze([
     path: '/api/libretv/logs', module: 'libretv', query: 'logs',
     params: (url) => ({ lines: Number(url.searchParams.get('lines')) || 120 }),
   },
-  // 备份中心
-  { path: '/api/webdav/backups', module: 'backup', query: 'webdavList' },
 ]);
 /** `${method} ${path}` → 路由定义（启动时构建一次，分发时一次 Map 查找）。 */
 const QUERY_ROUTES_BY_KEY = new Map(QUERY_ROUTES.map((r) => [`${r.method || 'GET'} ${r.path}`, r]));
@@ -346,33 +333,6 @@ async function handleApi(req, res, url) {
     });
     return;
   }
-  // WebDAV 备份（配置 / 列表走同步接口；上传 / 恢复 / 删除走任务流 POST /api/tasks）
-  if (method === 'GET' && pathname === '/api/webdav/config') {
-    const c = store.publicWebdav();
-    ok(res, { ...c, configured: !!c.url });
-    return;
-  }
-  if (method === 'PUT' && pathname === '/api/webdav/config') {
-    const body = await readBody(req);
-    // URL 里内嵌的 userinfo 不参与认证，却会被写进日志 / 回显前端 → 直接拒绝
-    if (urlHasCredentials(body.url)) {
-      throw new AppError(ERR.PARSE_FAILED, 'WebDAV 地址里不要写账号密码',
-        '请把用户名 / 密码填到下面的对应输入框（URL 里的 userinfo 不参与认证）');
-    }
-    //   坏地址一旦落盘，要等到用户点「上传备份」时才报错，而且症状（打错资源）很难联想回 URL。
-    if (body.url) validateDavUrl(body.url);
-    // password 缺省（未传）→ 保持原密码；显式传 '' → 清空（见 store.writeWebdav）
-    store.writeWebdav({
-      url: body.url,
-      username: body.username,
-      password: body.password,
-      allowInsecureTLS: body.allowInsecureTLS,
-    });
-    const c = store.publicWebdav();
-    ok(res, { ...c, configured: !!c.url });
-    return;
-  }
-
   if (method === 'GET' && pathname === '/api/history') { ok(res, store.listHistory()); return; }
   const histMatch = /^\/api\/history\/([^/]+)$/.exec(pathname);
   if (method === 'GET' && histMatch) {

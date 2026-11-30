@@ -53,63 +53,6 @@ function listFiles(dir, ext) {
   } catch { return []; }
 }
 
-// ~/.mackit/webdav.json
-
-const WEBDAV_DEFAULTS = Object.freeze({ url: '', username: '', password: '', allowInsecureTLS: false, version: 1 });
-
-/** 读取 WebDAV 配置（缺文件/字段缺失/类型不符 → 逐字段回落默认值）。 */
-export function readWebdav() {
-  const raw = readJsonSafe(paths.WEBDAV_JSON, {}) || {};
-  return {
-    url: stripUrlCredentials(typeof raw.url === 'string' ? raw.url.trim() : WEBDAV_DEFAULTS.url),
-    username: typeof raw.username === 'string' ? raw.username : WEBDAV_DEFAULTS.username,
-    password: typeof raw.password === 'string' ? raw.password : WEBDAV_DEFAULTS.password,
-    allowInsecureTLS: raw.allowInsecureTLS === true,
-    version: 1,
-  };
-}
-
-// 去掉 URL 里内嵌的 userinfo（`https://user:pass@host/dav` → `https://host/dav`）。
-function stripUrlCredentials(raw) {
-  const s = String(raw || '');
-  if (!s.includes('@')) return s;
-  try {
-    const u = new URL(s);
-    if (!u.username && !u.password) return s;
-    u.username = '';
-    u.password = '';
-    return u.toString();
-  } catch { return s; }
-}
-
-// 局部更新 WebDAV 配置并写盘（写后 chmod 600）。
-export function writeWebdav(patch = {}) {
-  paths.ensureDirs();
-  const cur = readWebdav();
-  const next = { ...cur };
-
-  if (patch.url !== undefined) next.url = String(patch.url || '').trim();
-  if (patch.username !== undefined) next.username = String(patch.username == null ? '' : patch.username);
-  if (patch.password !== undefined) next.password = String(patch.password == null ? '' : patch.password);
-  if (patch.allowInsecureTLS !== undefined) next.allowInsecureTLS = !!patch.allowInsecureTLS;
-  next.version = 1;
-
-  writeJsonSafe(paths.WEBDAV_JSON, next);
-  try { fs.chmodSync(paths.WEBDAV_JSON, 0o600); } catch { /* 权限设置失败不致命 */ }
-  return next;
-}
-
-// 脱敏的 WebDAV 配置（供 API 下发）——**永不含 password**。
-export function publicWebdav() {
-  const c = readWebdav();
-  return {
-    url: c.url,
-    username: c.username,
-    hasPassword: !!c.password,
-    allowInsecureTLS: c.allowInsecureTLS,
-  };
-}
-
 // 日志（落盘）+ 历史
 
 export function logFilePath(taskId) { return path.join(paths.LOGS_DIR, `${taskId}.log`); }
@@ -118,8 +61,8 @@ export function logFilePath(taskId) { return path.join(paths.LOGS_DIR, `${taskId
 export function appendLog(taskId, line) {
   const file = logFilePath(taskId);
   const text = JSON.stringify(line) + '\n';
-  // mode 只在**创建**时生效：日志里可能含 WebDAV 地址、包名、本机路径，
-  // 与 config.json / webdav.json / history 同口径收紧到仅本人可读。
+  // mode 只在**创建**时生效：日志里可能含包名、本机路径，
+  // 与 config.json / history 同口径收紧到仅本人可读。
   const opts = { encoding: 'utf8', mode: 0o600 };
   try {
     fs.appendFileSync(file, text, opts);
