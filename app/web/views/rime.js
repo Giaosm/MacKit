@@ -155,22 +155,22 @@ export default {
     /** 万象模型版本检测结果行（null = 还在查）。 */
     function grammarUpstreamLine() {
       const g = S.grammarUpstream;
-      if (!g) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '⟳ 正在检查上游模型版本…' });
+      if (!g) return el('div', { class: 'muted', style: 'margin-top:4px', text: '⟳ 检查中…' });
       if (g.remoteError) {
-        return el('div', { class: 'warn-box', style: 'margin-top:var(--space-2)', text: `模型版本检查失败：${g.remoteError}（可点「检查模型更新」重试）` });
+        return el('div', { class: 'warn-box', style: 'margin-top:4px', text: `检查失败：${g.remoteError} · 点「检查模型更新」重试` });
       }
-      if (!g.installed) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '尚未安装万象模型，点上方的「⬇ 安装万象模型」即可。' });
+      if (!g.installed) return el('div', { class: 'muted', style: 'margin-top:4px', text: '未安装 · 点上方安装' });
       const upDay = g.remoteUpdatedAt ? fmtDay(Date.parse(g.remoteUpdatedAt)) : '未知';
       if (g.upToDate === false) {
         return el('div', {
-          class: 'warn-box', style: 'margin-top:var(--space-2)',
-          text: `⬆ 万象模型有新版本：上游 ${upDay}（${ctx.fmtSize(g.remoteSize)}），本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）—— 点「⬆ 更新万象模型」下载覆盖。`,
+          class: 'warn-box', style: 'margin-top:4px',
+          text: `⬆ 有新版本：上游 ${upDay}（${ctx.fmtSize(g.remoteSize)}）· 本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）· 点更新覆盖`,
         });
       }
       if (g.upToDate === true) {
-        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `✓ 万象模型已是最新（${ctx.fmtSize(g.localSize)}，本地 ${fmtDay(g.localMtime)} · 上游 ${upDay}）` });
+        return el('div', { class: 'muted', style: 'margin-top:4px', text: `✓ 最新 · ${ctx.fmtSize(g.localSize)} · 本地 ${fmtDay(g.localMtime)} / 上游 ${upDay}` });
       }
-      return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）· 上游大小未知` });
+      return el('div', { class: 'muted', style: 'margin-top:4px', text: `本地 ${fmtDay(g.localMtime)} · ${ctx.fmtSize(g.localSize)} · 上游大小未知` });
     }
 
     /**
@@ -454,8 +454,8 @@ export default {
         on: { click: () => { ctx.runTask('rime', 'install_grammar', {}).catch(() => {}); } },
       });
       const modelLine = wanxiang
-        ? el('span', { class: 'muted', text: `已安装 ${wanxiang.name}（${ctx.fmtSize(wanxiang.size)}）` })
-        : el('span', { class: 'muted', text: '未安装（约 400MB）。' });
+        ? el('span', { class: 'muted', style: 'font-size:12px', text: `已装 · ${ctx.fmtSize(wanxiang.size)}` })
+        : el('span', { class: 'muted', style: 'font-size:12px', text: '未装' });
 
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
@@ -466,13 +466,12 @@ export default {
 
       const schemes = (S.grammar && S.grammar.schemes) || [];
       return ui.card('语法模型', el('div', {}, [
-        el('div', { class: 'row' }, [modelBtn, checkBtn, modelLine]),
+        el('div', { class: 'row', style: 'gap:8px; align-items:center' }, [modelBtn, checkBtn, modelLine]),
         grammarUpstreamLine(),
-        el('div', { class: 'muted section', text: '模型只有一个文件，但「用不用」按方案单独开关：万象自带 grammar，雾凇默认没有。' }),
-        el('div', { class: 'muted section', style: 'margin-top:var(--space-3)', text: '按方案开关（只改 <方案>.custom.yaml 的 patch.grammar，不动方案包本体）' }),
+        el('div', { class: 'muted', style: 'margin-top:6px', text: '同一个模型，按方案单独开关 · 只写各方案的 .custom.yaml，不动方案包' }),
         schemes.length
           ? el('div', {}, schemes.map((sc) => grammarSwitch(sc)))
-          : el('div', { class: 'muted', text: '还没有安装拼音方案，装一套后这里会出现开关。' }),
+          : el('div', { class: 'muted', text: '未装拼音方案' }),
       ]));
     }
 
@@ -481,28 +480,26 @@ export default {
       const on = !!sc.enabled;
       const builtin = sc.source === 'builtin';
       const note = ({
-        builtin: '方案自带',
-        custom: '已启用（用户补丁）',
-        'custom-off': '已停用（用户补丁）',
-        none: '未启用',
+        builtin: '自带',
+        custom: '已开',
+        'custom-off': '已关',
+        none: '未开',
       })[sc.source] || '';
       const btn = el('button', {
         class: 'btn' + (on ? '' : ' btn--primary'),
         type: 'button',
+        style: 'padding:2px 12px; font-size:12px',
         text: on ? '停用' : '启用',
         title: on
-          ? (builtin ? '写 grammar: null 覆盖方案自带的 grammar（方案包不动，更新整包不会还原）' : '删掉用户补丁里的 grammar 段')
+          ? (builtin ? '写 grammar: null 覆盖方案自带的 grammar（方案包不动）' : '删掉用户补丁里的 grammar 段')
           : '为该方案补上 grammar 段并重新部署',
         on: { click: () => toggleGrammar(sc) },
       });
       return el('div', {
-        class: 'row',
-        style: 'justify-content:space-between; align-items:center; gap:var(--space-3); margin-top:var(--space-2)',
+        style: 'display:flex; align-items:center; gap:10px; min-height:26px; margin-top:2px',
       }, [
-        el('div', {}, [
-          el('div', { text: sc.name }),
-          el('div', { class: 'muted', style: 'font-size:12px', text: `${sc.distName} · ${note}` }),
-        ]),
+        el('span', { style: 'flex:1', text: sc.name }),
+        el('span', { class: 'muted', style: 'font-size:11px; white-space:nowrap', text: note }),
         btn,
       ]);
     }

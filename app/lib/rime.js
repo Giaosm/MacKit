@@ -457,16 +457,42 @@ const GRAMMAR_PARAMS = Object.freeze([
 ]);
 
 /** 当前装着的拼音主方案（万象 + 雾凇；依赖方案不算）。 */
+/** 方案选单里实际列出的 id（编译产物 → 用户补丁 → 发行包自带）。
+ *  雾凇整包把 8 个主方案文件全带上了，但没进选单的只是「包里的备选」，不算用户装了。 */
+function listedSchemas() {
+  for (const p of [paths.RIME_BUILD_DEFAULT, paths.RIME_DEFAULT_CUSTOM, rimePath('default.yaml')]) {
+    const text = readTextSafe(p);
+    if (!text) continue;
+    const ids = [];
+    for (const line of String(text).split('\n')) {
+      const m = /^\s*-\s*schema:\s*["']?([\w-]+)["']?/.exec(line);
+      if (m) ids.push(m[1]);
+    }
+    if (ids.length) return ids;
+  }
+  return [];
+}
+
 function installedSchemes() {
   const out = [];
+  const listed = new Set(listedSchemas());
   for (const id of WANXIANG_SCHEMA_IDS) {
-    if (paths.exists(rimePath(id + '.schema.yaml'))) {
+    if (listed.has(id) && paths.exists(rimePath(id + '.schema.yaml'))) {
       out.push({ id, name: WANXIANG_SCHEMA_NAMES[id], dist: 'wanxiang', distName: '万象' });
     }
   }
   for (const id of RICE_SCHEMA_IDS) {
-    if (paths.exists(rimePath(id + '.schema.yaml'))) {
+    if (listed.has(id) && paths.exists(rimePath(id + '.schema.yaml'))) {
       out.push({ id, name: RICE_SCHEMA_NAMES[id], dist: 'rice', distName: '雾凇' });
+    }
+  }
+  // 兜底：装了方案但选单意外为空/写坏时，至少让当前生效的那个出现在开关列表里
+  if (out.length === 0) {
+    const wx = WANXIANG_SCHEMA_IDS.find((id) => paths.exists(rimePath(id + '.schema.yaml')));
+    if (wx) out.push({ id: wx, name: WANXIANG_SCHEMA_NAMES[wx], dist: 'wanxiang', distName: '万象' });
+    const rice = riceInstalledSchema();
+    if (rice && !out.some((s) => s.id === rice)) {
+      out.push({ id: rice, name: RICE_SCHEMA_NAMES[rice], dist: 'rice', distName: '雾凇' });
     }
   }
   return out;

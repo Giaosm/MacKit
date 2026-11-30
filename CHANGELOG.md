@@ -8,6 +8,10 @@
 
 ## 未发布
 
+### 修复语法开关把整包附带方案当成已装（2026-12-01）
+- 雾凇整包把 8 个主方案文件全带在盘上，但只有进 `schema_list` 的才是用户真正在用的。
+  开关列表现在按选单过滤（编译产物 → 用户补丁 → 发行包自带），选单为空时才回退到当前生效方案。
+
 ### 移除备份中心 / WebDAV（2026-12-01）
 - 删除 `lib/backup.js`、`lib/webdav.js`、`views/backups.js`、`views/backups-webdav.js`，
   一并清掉 server 路由与 DAV 错误码、store 的 `webdav.json` 读写、`paths.WEBDAV_JSON`、
