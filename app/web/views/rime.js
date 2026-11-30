@@ -8,7 +8,6 @@ const PREVIEW_BG = 'border-radius:6px; padding:5px; background:repeating-conic-g
 const CARD_SELECTED = ' border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);';
 
 // 上游结论的 5 分钟缓存（跨 mount 复用）。
-let vocabUpstreamCache = { at: 0, value: null };
 let grammarUpstreamCache = { at: 0, value: null };
 let wanxiangCache = { at: 0, value: null };
 const UPSTREAM_TTL_MS = 5 * 60_000;
@@ -26,10 +25,8 @@ export default {
   mount(root, ctx) {
     const { el, ui, api } = ctx;
     const S = {
-      status: null, skins: null, appearance: null, skin: null, layoutIdx: null, grammarScheme: 'rime_ice',
+      status: null, skins: null, appearance: null, skin: null, layoutIdx: null,
       // 上游结论：有 5 分钟内缓存就直接用，省掉切页时的一次联网
-      upstream: cacheFresh(vocabUpstreamCache) ? vocabUpstreamCache.value : null,
-      checkingUpstream: false,
       grammarUpstream: cacheFresh(grammarUpstreamCache) ? grammarUpstreamCache.value : null,
       checkingGrammar: false,
       wanxiang: cacheFresh(wanxiangCache) ? wanxiangCache.value : null,
@@ -63,15 +60,9 @@ export default {
         // 预选：只在首次进入时对齐到生效值，之后保留用户的选择
         if (S.skin == null) S.skin = S.appliedSkin || '';
         if (S.layoutIdx == null) S.layoutIdx = S.appliedLayoutIdx || 1;
-        // 方案下拉默认对齐当前生效方案（装了万象就默认万象，而不是雾凇）
-        if (!S.schemeTouched) {
-          const cur = appearance.currentSchema;
-          if (cur && (appearance.schemes || []).some((x) => x.id === cur)) S.grammarScheme = cur;
-        }
         render();
-        // 进页面就把「词库 / 模型有没有新版」查出来（用户诉求：「有新版本我都不知道」）。
+        // 进页面就把「整包 / 模型有没有新版」查出来（用户诉求：「有新版本我都不知道」）。
         // 不 await、不阻塞渲染；5 分钟内有结论就不重复发请求。
-        if (!S.upstream && !S.checkingUpstream) checkUpstream(false);
         if (!S.grammarUpstream && !S.checkingGrammar) checkGrammarUpstream(false);
         if (!S.wanxiang && !S.checkingWanxiang) checkWanxiang(false);
       } catch (err) {
@@ -87,32 +78,31 @@ export default {
     function render() {
       head.innerHTML = '';
       head.append(
-        el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '词库 · 方案 · 语法模型 · 外观' })]),
+        el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '万象拼音 · 语法模型 · 外观' })]),
         el('div', { class: 'row' }, [
           // 联网无通道可选：出网由系统层 TUN 分流。
           el('button', { class: 'btn', type: 'button', text: '⟳ 重新检测', on: { click: load } }),
         ]),
       );
       body.innerHTML = '';
-      body.append(statusCard(), vocabCard(), wanxiangCard(), grammarCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), wanxiangCard(), grammarCard(), skinGrid(), appearanceCard());
     }
 
     function statusCard() {
       const s = S.status || {};
       const lights = [
         ['Rime 目录', !!s.dirExists, s.rimeDir || '~/Library/Rime'],
-        ['plum', !!s.plumExists, '~/plum'],
-        ['主方案', !!s.mainSchemaExists, [s.rimeIceExists ? 'rime_ice' : null, s.wanxiangSchema].filter(Boolean).join(' · ') || 'rime_ice'],
+        ['主方案', !!s.mainSchemaExists, s.wanxiangSchema || 'wanxiang'],
         ['Squirrel', !!s.squirrelDeployable, s.squirrelBin || '未找到可执行'],
       ];
-      // 四件套（目录 / plum / 主方案 / Squirrel）：一格里「灯 + 名称 + 路径」，
+      // 三件套（目录 / 主方案 / Squirrel）：一格里「灯 + 名称 + 路径」，
       // 不再用 row--between 把名称和路径拉到卡片两端
       const lightCells = lights.map(([k, ok, extra]) => el('div', {}, [
         el('div', { class: 'stat__k', style: 'display:flex; align-items:center; gap:6px' }, [ui.statusLight(ok ? 'ok' : 'warn'), k]),
         el('div', { class: 'stat__v mono', style: 'font-size:12px; font-weight:400; color:var(--fg-muted)', text: extra }),
       ]));
       const src = s.skinSource ? ui.badge('皮肤来源 ' + (SOURCE_LABEL[s.skinSource] || s.skinSource), 'muted') : null;
-      const allOk = s.dirExists && s.plumExists && s.mainSchemaExists;
+      const allOk = s.dirExists && s.mainSchemaExists;
       const curSchema = (S.appearance && S.appearance.currentSchema) || null;
       return ui.card('状态', el('div', {}, [
         el('div', { class: 'stat-grid', style: '--stat-min:200px' }, lightCells),
@@ -122,62 +112,8 @@ export default {
           ui.stat('当前布局', s.currentLayout ? `${s.currentLayout} / ${s.currentOrientation || '—'}` : '—'),
         ]),
         el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入方案（全拼 / 各类双拼）的日常切换直接在输入法里按 F4（或 Ctrl+`）打开方案选单即可，Rime 会记住你的选择。' }),
-        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到主方案，语法模型相关操作已置灰——请先执行「安装 / 更新词库」。' }) : null,
+        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到万象拼音，请先在下面「万象拼音（整包方案）」里安装。' }) : null,
       ]), { light: allOk ? 'ok' : 'warn', extra: src });
-    }
-
-    function vocabCard() {
-      // 这张卡只管雾凇：只装了万象时仍应显示「安装词库」
-      const installed = !!(S.status && S.status.rimeIceExists);
-      const upd = hasNew(S.upstream);
-      const u = S.upstream;
-      const btnTitle = !installed
-        ? '按默认配置完整安装雾凇拼音（词库 + 方案 + 皮肤）'
-        : upd
-          ? `上游有新词库${u.upstreamLatest ? `（${fmtDay(Date.parse(u.upstreamLatest.date))}）` : ''}，点击更新并重新部署`
-          : u && u.remoteError
-            ? '上游检查失败，无法判断是否有新版：可点「检查词库更新」重试'
-            : u ? '词库已是最新，无需更新' : '正在检查上游词库…';
-      const installBtn = el('button', {
-        class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button',
-        text: !installed ? '⬇ 安装词库' : (upd ? '⬆ 更新词库' : '更新词库'),
-        disabled: installed && !upd,   // 装好且没新版就不让点（与 LibreTV 一致）
-        title: btnTitle,
-        on: { click: () => { ctx.runTask('rime', 'install_or_update', {}).catch(() => {}); } },
-      });
-      const checkBtn = el('button', {
-        class: 'btn', type: 'button',
-        text: S.checkingUpstream ? '⏳ 检查中…' : '⟳ 检查词库更新',
-        disabled: S.checkingUpstream,
-        on: { click: () => checkUpstream(true) },
-      });
-      return ui.card('词库', el('div', {}, [
-        el('div', { class: 'row' }, [
-          installBtn, checkBtn,
-          !installed ? el('span', { class: 'muted', text: '未检测到本地安装：将按默认配置完整安装雾凇拼音。' }) : null,
-        ].filter(Boolean)),
-        upstreamLine(),
-      ]));
-    }
-
-    // 检查上游词库是否有新版本（对比本地与 GitHub main 的 dict version）。
-    async function checkUpstream(showToast) {
-      S.checkingUpstream = true;
-      render();
-      try {
-        S.upstream = await api('GET', '/api/rime/upstream');
-        vocabUpstreamCache = { at: Date.now(), value: S.upstream };
-        if (showToast) {
-          if (S.upstream.remoteError) ui.toast('warn', `检查词库更新失败：${S.upstream.remoteError}`);
-          else if (S.upstream.upToDate) ui.toast('ok', '词库已是最新');
-          else ui.toast('warn', '上游词库有新更新，可点「⬆ 更新词库」');
-        }
-      } catch (err) {
-        if (showToast) ui.toast('warn', `检查词库更新失败：${err.message || err}`);
-      }
-      S.checkingUpstream = false;
-      render();
     }
 
     // 检查万象模型是否有新版本（对比本地 .gram 与上游 LTS 资产）。
@@ -222,23 +158,6 @@ export default {
       return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）· 上游大小未知` });
     }
 
-    /** 上游词库更新检测结果展示行（按词库文件同步时间 vs 上游 cn_dicts 最近提交对比）。 */
-    function upstreamLine() {
-      const u = S.upstream;
-      if (!u) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '⟳ 正在检查上游词库…' });
-      if (u.remoteError && !u.upstreamLatest) {
-        return el('div', { class: 'warn-box', style: 'margin-top:var(--space-2)', text: `上游检查失败：${u.remoteError}（可点「检查词库更新」重试）` });
-      }
-      const upDay = u.upstreamLatest ? fmtDay(Date.parse(u.upstreamLatest.date)) : '未知';
-      if (u.upToDate === true) {
-        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `✓ 词库已是最新：本地同步于 ${fmtDay(u.localSyncedAt)}，晚于上游最近一次词库更新（${upDay}）。` });
-      }
-      if (u.upToDate === false) {
-        return el('div', { class: 'warn-box', style: 'margin-top:var(--space-2)', text: `⬆ 上游词库有新更新：${upDay}「${u.upstreamLatest.title}」，你的词库同步于 ${fmtDay(u.localSyncedAt)}——点「⬆ 更新词库」即可更新。` });
-      }
-      return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `本地词库同步于 ${fmtDay(u.localSyncedAt)} · 上游词库最近更新 ${upDay}` });
-    }
-
     /**
      * 万象拼音（整包）：amzxyz/rime-wanxiang 的方案 + 词库 + lua + opencc。
      * 与下面「语法模型（万象）」不是一回事：那个只是 .gram 模型文件。
@@ -274,15 +193,27 @@ export default {
         on: { click: () => checkWanxiang(true) },
       });
 
+      const schemaId = st.wanxiangSchema || (w && w.schema) || '';
+      const cur = (S.appearance && S.appearance.currentSchema) || null;
       const stateLine = installed
-        ? el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已安装：${st.wanxiangSchema || (w && w.schema) || 'wanxiang'}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}` })
-        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。万象拼音与雾凇拼音是两套完整方案，可以共存：装完方案选单里两套都在（万象为默认）。' });
+        ? el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已安装：${schemaId}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}` })
+        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。装的是万象拼音整包（方案 + 词库 + lua + opencc），装完即为默认方案。' });
+      // 装好了但当前没在用它 —— 这一步最容易误判成「装了没效果」
+      const notActive = installed && schemaId && cur && cur !== schemaId
+        ? el('div', {
+            class: 'warn-box', style: 'margin-top:var(--space-2)',
+            text: `文件已就位，但当前方案仍是 ${cur}：在输入法里按 F4（或 Ctrl+\`）选「万象拼音」才算真正切过去。`,
+          })
+        : null;
 
       return ui.card('万象拼音（整包方案）', el('div', {}, [
         el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
         stateLine,
+        notActive,
         wanxiangUpstreamLine(),
-        el('div', { class: 'muted section', text: '装的是官方发行包（方案 + 词库 + lua + opencc），解压进 ~/Library/Rime。包内 default.yaml 会接管方案选单，已装的雾凇会保留在选单里；你的 *.custom.yaml 补丁与 *.userdb 用户词库不会被覆盖，被覆盖的同名文件先备份到 ~/.mackit/cache/rime-wanxiang-backup/。' }),
+        el('div', { class: 'muted section', text: '官方只以 release zip 发布：下载后整包解压进 ~/Library/Rime，含方案、词库、lua 扩展与 opencc，无需另装依赖。' }),
+        el('div', { class: 'muted section', text: '方案选单：包内 default.yaml 会接管列表（万象为默认）；若你有 default.custom.yaml 且它写了 schema_list，会同步把万象插到首位——那层 patch 会整段盖掉 default.yaml，不同步就会出现「文件都在、选单里却没有」。' }),
+        el('div', { class: 'muted', text: '你的 *.custom.yaml 补丁与 *.userdb 用户词库不会被覆盖；其余同名文件覆盖前先备份到 ~/.mackit/cache/rime-wanxiang-backup/。' }),
       ]));
     }
 
@@ -336,18 +267,19 @@ export default {
         title: '安装万象拼音', confirmLabel: '开始安装',
         body: el('div', {}, [
           el('p', { class: 'muted', text: `将下载「${(label || {}).label || editionId}」整包（约 25MB 起）并解压到 ~/Library/Rime，随后自动重新部署。` }),
-          el('p', { class: 'muted section', text: '包内自带的 default.yaml 会接管方案选单（万象成为默认方案）；已装的雾凇会保留在选单里。被覆盖的同名文件先备份到 ~/.mackit/cache/rime-wanxiang-backup/。' }),
+          el('p', { class: 'muted section', text: '方案选单：包内 default.yaml 会接管列表（万象成为默认）；若你有 default.custom.yaml 且写了 schema_list，会同步把万象插到首位，否则那层 patch 会盖掉它、装完等于没装。' }),
           el('p', { class: 'muted section', text: '若尚未安装万象语法模型（约 400MB），会顺带下载一次——万象的整句语法依赖它；不需要可在任务里取消。' }),
-          el('p', { class: 'muted section', text: '你的 *.custom.yaml 补丁与 *.userdb 用户词库不会被覆盖。' }),
+          el('p', { class: 'muted section', text: '你的 *.custom.yaml 补丁与 *.userdb 用户词库不会被覆盖；其余同名文件覆盖前备份到 ~/.mackit/cache/rime-wanxiang-backup/。' }),
+          el('p', { class: 'muted section', text: '部署完成后，在输入法里按 F4 或 Ctrl+` 选「万象拼音」才真正生效。' }),
         ]),
       });
       if (!ok) return;
       try { await ctx.runTask('rime', 'install_wanxiang', { edition: editionId }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
+    /** 语法模型：万象方案自己声明了 grammar，这里只管下载/更新 .gram 文件。 */
     function grammarCard() {
       const models = (S.appearance && S.appearance.grammarModels) || [];
-      const applied = (S.appearance && S.appearance.grammarApplied) || [];
       const wanxiang = models.find((m) => m.name === 'wanxiang-lts-zh-hans.gram');
       const mdlUpd = hasNew(S.grammarUpstream);
       const g = S.grammarUpstream;
@@ -357,7 +289,7 @@ export default {
         text: !wanxiang ? '⬇ 安装万象模型' : (mdlUpd ? '⬆ 更新万象模型' : '更新万象模型'),
         disabled: !!wanxiang && !mdlUpd,   // 已装且上游没新版 → 不让点
         title: !wanxiang
-          ? '下载万象 LTS 模型（约 400MB），所有方案共享'
+          ? '下载万象 LTS 模型（约 400MB），万象拼音的整句语法依赖它'
           : mdlUpd
             ? `上游有新模型${g && g.remoteUpdatedAt ? `（${fmtDay(Date.parse(g.remoteUpdatedAt))}）` : ''}，点击下载覆盖`
             : g && g.remoteError
@@ -367,21 +299,7 @@ export default {
       });
       const modelLine = wanxiang
         ? el('span', { class: 'muted', text: `已安装 ${wanxiang.name}（${ctx.fmtSize(wanxiang.size)}）` })
-        : el('span', { class: 'muted', text: '未安装。模型是独立共享文件，下载一次即可供所有方案启用。' });
-
-      const sel = el('select', { style: 'max-width:220px', on: { change: (e) => { S.grammarScheme = e.target.value; S.schemeTouched = true; render(); } } },
-        ((S.appearance && S.appearance.schemes) || []).map((sc) => el('option', { value: sc.id, text: sc.name, selected: S.grammarScheme === sc.id })));
-      const has = applied.includes(S.grammarScheme);
-      const applyBtn = el('button', {
-        class: 'btn', type: 'button', text: '应用到所选方案', disabled: !wanxiang,
-        title: wanxiang ? '' : '请先安装万象模型',
-        on: { click: () => applyGrammar() },
-      });
-      const removeBtn = el('button', {
-        class: 'btn', type: 'button', text: '从所选方案移除', disabled: !wanxiang || !has,
-        title: !wanxiang ? '请先安装万象模型' : (has ? '' : '该方案未启用语法模型'),
-        on: { click: () => removeGrammar() },
-      });
+        : el('span', { class: 'muted', text: '未安装。模型是独立共享文件，装一次即可，重装万象拼音不会删它。' });
 
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
@@ -393,45 +311,8 @@ export default {
       return ui.card('语法模型（万象）', el('div', {}, [
         el('div', { class: 'row' }, [modelBtn, checkBtn, modelLine]),
         grammarUpstreamLine(),
-        el('div', { class: 'row section' }, [
-          el('span', { class: 'muted', text: '应用到方案' }), sel, applyBtn, removeBtn,
-        ]),
-        applied.length
-          ? el('div', { class: 'muted section', text: '已启用万象的方案：' + applied.map((id) => {
-              const sc = ((S.appearance && S.appearance.schemes) || []).find((x) => x.id === id);
-              return sc ? sc.name : id;
-            }).join(' · ') })
-          : el('div', { class: 'muted section', text: '尚未有任何方案启用万象。' }),
-        el('div', { class: 'muted', text: '机制说明：模型文件与方案配置相互独立——安装（下载 .gram）一次全方案共享；应用/移除 = 给所选方案写/删语法补丁并重新部署。未启用模型的方案照常打字，只是少了整句语法增强。万象拼音自带 grammar 配置，模型装好即生效，无需再「应用」。' }),
+        el('div', { class: 'muted section', text: '万象拼音的方案文件里已经写好了 grammar 配置，模型文件就位即生效，不需要额外打补丁。没装模型也能打字，只是少了整句语法增强。' }),
       ]));
-    }
-
-    /** 应用万象到所选方案（二次确认）。 */
-    async function applyGrammar() {
-      const name = (((S.appearance && S.appearance.schemes) || []).find((x) => x.id === S.grammarScheme) || {}).name || S.grammarScheme;
-      const ok = await ui.confirmDialog({
-        title: '应用万象语法模型', confirmLabel: '确认应用',
-        body: el('div', {}, [
-          el('p', { class: 'muted', text: `将为「${name}」启用万象语法模型：写入 ${S.grammarScheme}.custom.yaml 并重新部署。` }),
-          el('p', { class: 'muted section', text: `只写 ${S.grammarScheme}.custom.yaml，其他方案配置不受影响。本应用不做自动备份，如需留存请先用「备份中心」备份。` }),
-        ]),
-      });
-      if (!ok) return;
-      try { await ctx.runTask('rime', 'apply_grammar', { schema: S.grammarScheme }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
-    }
-
-    /** 从所选方案移除万象（二次确认）。 */
-    async function removeGrammar() {
-      const name = (((S.appearance && S.appearance.schemes) || []).find((x) => x.id === S.grammarScheme) || {}).name || S.grammarScheme;
-      const ok = await ui.confirmDialog({
-        title: '移除万象语法模型', confirmLabel: '确认移除', danger: true,
-        body: el('div', {}, [
-          el('p', { class: 'muted', text: `将从「${name}」移除万象语法模型：删除 ${S.grammarScheme}.custom.yaml 并重新部署。` }),
-          el('p', { class: 'muted section', text: `仅删除 ${S.grammarScheme}.custom.yaml；模型文件本身与其他方案都不受影响。本应用不做自动备份，如需留存请先用「备份中心」备份。` }),
-        ]),
-      });
-      if (!ok) return;
-      try { await ctx.runTask('rime', 'remove_grammar', { schema: S.grammarScheme }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
     // 皮肤网格
@@ -677,11 +558,9 @@ export default {
     // 任务结束后刷新状态。
     ctx.on('done', async (t) => {
       if (!t || t.module !== 'rime') return;
-      const vocabChanged = t.action === 'install_or_update' && t.status === 'ok';
       const modelChanged = t.action === 'install_grammar' && t.status === 'ok';
       const wanxiangChanged = t.action === 'install_wanxiang' && t.status === 'ok';
       // 结论和缓存一起作废，load() 会自动复检（否则刚更新完还挂着「有新版本」）
-      if (vocabChanged) { S.upstream = null; vocabUpstreamCache = { at: 0, value: null }; }
       if (modelChanged || wanxiangChanged) { S.grammarUpstream = null; grammarUpstreamCache = { at: 0, value: null }; }
       if (wanxiangChanged) { S.wanxiang = null; wanxiangCache = { at: 0, value: null }; }
       await load();

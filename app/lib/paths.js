@@ -26,13 +26,8 @@ export const RIME_DIR = path.join(HOME, 'Library', 'Rime');
 export const RIME_CUSTOM = path.join(RIME_DIR, 'squirrel.custom.yaml');
 export const RIME_SQUIRREL = path.join(RIME_DIR, 'squirrel.yaml');
 export const RIME_BUILD_SQUIRREL = path.join(RIME_DIR, 'build', 'squirrel.yaml');
-export const RIME_MAIN_SCHEMA = path.join(RIME_DIR, 'rime_ice.schema.yaml');
-export const RIME_MAIN_DICT = path.join(RIME_DIR, 'rime_ice.dict.yaml');
-export const RIME_CN_DICTS = path.join(RIME_DIR, 'cn_dicts');
-export const RIME_EN_DICTS = path.join(RIME_DIR, 'en_dicts');
 export const RIME_BUILD_DEFAULT = path.join(RIME_DIR, 'build', 'default.yaml');
 export const RIME_DEFAULT_CUSTOM = path.join(RIME_DIR, 'default.custom.yaml');
-export const PLUM_DIR = path.join(HOME, 'plum');
 export const SQUIRREL_BIN = '/Library/Input Methods/Squirrel.app/Contents/MacOS/Squirrel';
 /** 打包版参数与 librime 上游不同（-e <dict> <out>），且以 cwd 作用户目录 */
 export const RIME_DICT_MANAGER = '/Library/Input Methods/Squirrel.app/Contents/MacOS/rime_dict_manager';

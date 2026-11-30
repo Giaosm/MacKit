@@ -20,12 +20,15 @@ const readTextSafe = paths.readTextSafe;
 const runGit = git.run;
 
 // 导出（收集）
+/** 雾凇拼音（rime-ice）遗留的补丁文件：MacKit 只维护万象，这些不再备份/恢复。 */
+const LEGACY_RIME_RE = /^(rime_ice|double_pinyin[\w-]*|melt_eng|radical_pinyin|t9)\.custom\.yaml$/;
+
 /** Rime 目录下需要备份的配置文件清单（*.custom.yaml 原文）。 */
 function collectRimeFiles() {
   const out = [];
   try {
     for (const name of fs.readdirSync(paths.RIME_DIR).sort()) {
-      if (!name.endsWith('.custom.yaml')) continue;
+      if (!name.endsWith('.custom.yaml') || LEGACY_RIME_RE.test(name)) continue;
       const text = readTextSafe(`${paths.RIME_DIR}/${name}`);
       if (text !== null) out.push({ name, text });
     }
@@ -143,6 +146,11 @@ function applyRimeFiles(ctx, files) {
   for (const f of files) {
     if (!f || typeof f.name !== 'string' || !/^[A-Za-z0-9_.-]+\.custom\.yaml$/.test(f.name)) {
       ctx.log('warn', `跳过非法文件名：${f && f.name}`);
+      continue;
+    }
+    // 老备份里可能带着雾凇的补丁：只留万象，别再写回 Rime 目录
+    if (LEGACY_RIME_RE.test(f.name)) {
+      ctx.log('info', `跳过雾凇遗留配置：${f.name}`);
       continue;
     }
     if (typeof f.text !== 'string') {

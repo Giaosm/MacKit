@@ -10,19 +10,6 @@ const { ERR, AppError } = exec;
 
 /** 联网安装类超时（下载动辄几百 MB） */
 const NET_TIMEOUT = 1_800_000;
-const PLUM_GIT_URL = 'https://github.com/rime/plum.git';
-
-/** 8 个输入方案 id */
-const SCHEME_IDS = Object.freeze([
-  'rime_ice', 'double_pinyin', 'double_pinyin_flypy', 'double_pinyin_mspy',
-  'double_pinyin_sogou', 'double_pinyin_abc', 'double_pinyin_jiajia',
-  'double_pinyin_ziguang',
-]);
-/** 8 个输入方案名称（顺序与 id 一致） */
-const SCHEME_NAMES = Object.freeze([
-  '雾凇拼音（全拼）', '自然码双拼', '小鹤双拼', '微软双拼', '搜狗双拼',
-  '智能ABC双拼', '拼音加加双拼', '紫光双拼',
-]);
 
 /** 兜底皮肤 id 表：squirrel.yaml 解析不出来（未部署 / 文件缺失）时用它撑住界面 */
 const SKIN_IDS = Object.freeze([
@@ -331,11 +318,11 @@ function parseFirstSchema(text) {
   return m ? m[1] : null;
 }
 
-/** 当前生效的输入方案：build/default.yaml 优先 → default.custom.yaml → 回退 rime_ice。 */
+/** 当前生效的输入方案：build/default.yaml 优先 → default.custom.yaml → 回退 wanxiang。 */
 function readCurrentSchema() {
   return parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
       || parseFirstSchema(readTextSafe(paths.RIME_DEFAULT_CUSTOM))
-      || 'rime_ice';
+      || 'wanxiang';
 }
 
 // 扫描 Rime 目录下已安装的语法模型（*.gram），按文件名排序。
@@ -354,43 +341,9 @@ function readGrammarModels() {
   }
 }
 
-// 解析 rime_ice.dict.yaml 里的 `version: "YYYY-MM-DD"`（纯函数）。
-function parseDictVersion(text) {
-  const m = /^[ \t]*version:[ \t]*["']?(\d{4}-\d{2}-\d{2})["']?[ \t]*(?:#.*)?$/m.exec(String(text == null ? '' : text));
-  return m ? m[1] : null;
-}
-
 // 联网执行（统一超时与逐行日志）。通道由系统层 TUN 分流决定，这里不再选路；
 function runNet(ctx, desc, bin, args, extra = {}) {
   return exec.runLogged(ctx, desc, bin, args, { timeoutMs: NET_TIMEOUT, ...extra });
-}
-
-/** 检查 git 可用。 */
-async function requireGit(ctx) {
-  const res = await ctx.exec.run('git', ['--version'], { timeoutMs: 15_000 });
-  if (res.code !== 0) throw new AppError(ERR.ENV_MISSING, '未找到 git，请先安装 git');
-  ctx.log('ok', `Git: ${res.stdout.trim()}`);
-}
-
-/** ensure_plum：已存在则 pull，否则 clone。 */
-async function ensurePlum(ctx) {
-  if (paths.exists(paths.PLUM_DIR)) {
-    ctx.log('info', 'plum 已存在，正在更新...');
-    await runNet(ctx, 'plum 更新', 'git', ['-C', paths.PLUM_DIR, 'pull']);
-  } else {
-    ctx.log('warn', 'plum 未安装，正在克隆...');
-    await runNet(ctx, '克隆 plum', 'git', ['clone', PLUM_GIT_URL, paths.PLUM_DIR]);
-  }
-  ctx.log('ok', 'plum 就绪');
-}
-
-/** 调用 plum 的 rime-install（等价 `cd $PLUM_DIR; rime_dir=$RIME_DIR bash rime-install <recipe>`）。 */
-async function runRimeInstall(ctx, recipe) {
-  ctx.log('info', `rime-install ${recipe}`);
-  return runNet(ctx, 'rime-install', `${paths.PLUM_DIR}/rime-install`, [recipe], {
-    cwd: paths.PLUM_DIR,
-    env: { rime_dir: paths.RIME_DIR },
-  });
 }
 
 /** deploy_rime：存在可执行则 `Squirrel --reload`，否则提示手动重新部署。 */
@@ -402,19 +355,6 @@ async function deployRime(ctx) {
   const res = await ctx.exec.run(paths.SQUIRREL_BIN, ['--reload'], { timeoutMs: 60_000 });
   if (res.code === 0) ctx.log('ok', '重新部署完成');
   else ctx.log('warn', `重新部署命令返回码 ${res.code}，如未生效请手动重新部署`);
-}
-
-/** 校验输入方案；invalid 时按策略回落 rime_ice 或抛错。 */
-function resolveScheme(raw, fallbackDefault) {
-  const s = String(raw == null ? '' : raw).trim();
-  if (!s) return 'rime_ice';
-  if (SCHEME_IDS.includes(s)) return s;
-  // 万象拼音主方案：只放行本机确实装了的那一个
-  if (s === wanxiangInstalledSchema()) return s;
-  // 回落分支只放行 rime_ice / double_pinyin_* 这类变体名。**必须排除路径分隔符与 `.`**：
-  if (/^(rime_ice|double_pinyin[A-Za-z0-9_-]*)$/.test(s)) return s;
-  if (fallbackDefault) return 'rime_ice';
-  throw new AppError(ERR.PARSE_FAILED, `无效方案名：${s}`);
 }
 
 /** 从 params 解析外观选择（skin 为空串=跳过；layout 非 1-4=跳过）。 */
@@ -447,221 +387,15 @@ function writeAppearanceConfig(ctx, skin, layoutDef) {
   ctx.log('ok', '外观配置已更新');
 }
 
-/** 安装基座三连（git → plum → 主方案），install_or_update 专用。
- *  installed=true 表示本地已有主方案（走「更新词库」语义，步骤标题/日志随之变化）。 */
-function installBaseSteps(installed) {
-  return [
-    { id: 'git', title: '检查 Git', run: async (ctx) => { await requireGit(ctx); } },
-    { id: 'plum', title: '准备 plum', run: async (ctx) => { await ensurePlum(ctx); } },
-    {
-      id: 'vocab', title: installed ? '更新雾凇拼音词库' : '安装雾凇拼音主方案（默认配置）',
-      timeoutMs: NET_TIMEOUT,
-      run: async (ctx) => {
-        // 官方推荐（iDvel/rime-ice README）：安装与更新是同一条命令
-        // `rime-install iDvel/rime-ice`；默认即全拼雾凇拼音，无需任何额外参数。
-        await runRimeInstall(ctx, 'iDvel/rime-ice');
-        ctx.log('ok', installed ? '词库更新完成' : '主方案安装完成（默认配置）');
-      },
-    },
-  ];
-}
-
-// —— 万象语法模型：下载（install_grammar）与应用/移除（apply_grammar / remove_grammar）分离 ——
-// 模型是独立共享文件（下载一次全方案可用）；方案通过 ${schema}.custom.yaml 的 grammar 补丁决定是否启用。
+// —— 万象语法模型：独立共享文件（下载一次即可，万象方案自己声明了 grammar）——
 const GRAMMAR_MODEL_NAME = 'wanxiang-lts-zh-hans.gram';
 // 万象的两个仓库很容易搞混，写清楚：
 const GRAMMAR_REPO = 'amzxyz/rime-wanxiang-data';
 const GRAMMAR_MODEL_URL = `https://github.com/${GRAMMAR_REPO}/releases/download/LTS/${GRAMMAR_MODEL_NAME}`;
 const GRAMMAR_RELEASE_API = `https://api.github.com/repos/${GRAMMAR_REPO}/releases/tags/LTS`;
-/** 与雾凇官方 grammar 配方 patch/+/grammar 完全等价的 plain patch 格式 */
-const GRAMMAR_PATCH_TEXT = `patch:
-  grammar:
-    language: wanxiang-lts-zh-hans
-    collocation_max_length: 6
-    collocation_min_length: 3
-    collocation_penalty: -14
-    non_collocation_penalty: -6
-    weak_collocation_penalty: -100
-    rear_penalty: -20
-  translator/contextual_suggestions: false
-  translator/max_homophones: 8
-`;
-function grammarCustomPath(schema) { return paths.RIME_DIR + '/' + schema + '.custom.yaml'; }
 function grammarModelPath() { return paths.RIME_DIR + '/' + GRAMMAR_MODEL_NAME; }
 
-/** 前置校验：万象模型文件已下载。 */
-function requireGrammarModel(ctx) {
-  if (!paths.exists(grammarModelPath())) {
-    throw new AppError(ERR.NOT_FOUND, `未检测到万象模型（${GRAMMAR_MODEL_NAME}），请先执行「安装 / 更新万象模型」`, grammarModelPath());
-  }
-  ctx.log('ok', `万象模型已就位：${grammarModelPath()}`);
-}
-
-/** 界面里可选的方案：内置 8 个 + 本机已装的万象主方案。 */
-function candidateSchemes() {
-  const wan = wanxiangInstalledSchema();
-  return wan ? [...SCHEME_IDS, wan] : [...SCHEME_IDS];
-}
-
-/** 各方案当前是否已应用语法补丁（按行判定 grammar:，注释里的不算）。 */
-function readGrammarApplied() {
-  return candidateSchemes().filter((s) => {
-    const text = readTextSafe(grammarCustomPath(s));
-    if (text === null) return false;
-    return text.split(/\r?\n/).some((line) => {
-      const t = line.trim();
-      return t !== '' && !t.startsWith('#') && /^grammar\s*:/.test(t);
-    });
-  });
-}
-
-/** 语法补丁里由 MacKit 管理的键（合并 / 移除时用来定位）。 */
-const GRAMMAR_KEYS = ['grammar', 'translator/contextual_suggestions', 'translator/max_homophones'];
-
-/** 语法补丁正文：去掉 `patch:` 头行，并把缩进**归一化到 0 基准**（便于按容器缩进重新缩进）。 */
-const GRAMMAR_BLOCK_LINES = Object.freeze(
-  GRAMMAR_PATCH_TEXT.split('\n')
-    .slice(1)                          // 第 0 行是 `patch:` 头
-    .map((l) => l.replace(/\s+$/, ''))
-    .filter((l) => l.trim() !== '')
-    .map((l) => l.replace(/^ {2}/, ''))
-);
-
-/** 取行尾注释（`key: v # 注释` → ` # 注释`）；引号内的 `#` 不算。无注释返回 ''。 */
-function trailingYamlComment(line) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const c = line[i];
-    if (c === "'" && !inDouble) inSingle = !inSingle;
-    else if (c === '"' && !inSingle) inDouble = !inDouble;
-    else if (c === '#' && !inSingle && !inDouble && i > 0 && /\s/.test(line[i - 1])) return line.slice(i - 1);
-  }
-  return '';
-}
-
-/** 定位顶层 `patch:` 行（允许行尾注释）；`__patch:` 不算 —— 那是另一种机制，见 findRxPatchBody。 */
-function findPatchLine(lines) {
-  for (let i = 0; i < lines.length; i += 1) {
-    if (/^patch\s*:/.test(lines[i])) return i;
-  }
-  return -1;
-}
-
-// 定位 plum Rx 写法里的补丁体：` - patch/+:` 这一行，体在它**之下**（缩进更深）。
-function findRxPatchBody(lines) {
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!/^\s*-\s*patch\/\+:\s*(#.*)?$/.test(lines[i])) continue;
-    const headerIndent = /^\s*/.exec(lines[i])[0];
-    for (let j = i + 1; j < lines.length; j += 1) {
-      if (lines[j].trim() === '') continue;
-      const ind = /^\s*/.exec(lines[j])[0];
-      if (ind.length <= headerIndent.length) break;
-      return { header: i, baseIndent: ind };
-    }
-    // 体为空：按「键列 + 2」缩进（`- key:` 的键列 = 破折号缩进 + 2）
-    return { header: i, baseIndent: ' '.repeat(headerIndent.length + 4) };
-  }
-  return null;
-}
-
-// 把一个 grammar 补丁块合并进**已经取出的 patch 体**，返回新的体行。
-function mergeIntoPatchBody(body, baseIndent) {
-  const baseLen = baseIndent.length;
-  const out = [];
-  let inGrammar = false;
-  for (const line of body) {
-    if (inGrammar) {
-      // grammar 的子行比基准更深 → 一并摘掉
-      if (line.trim() === '' || /^\s*/.exec(line)[0].length > baseLen) continue;
-      inGrammar = false;
-    }
-    const m = /^\s*([A-Za-z_][\w/-]*)\s*:/.exec(line);
-    if (m && GRAMMAR_KEYS.includes(m[1])) {
-      if (m[1] === 'grammar') inGrammar = true;
-      continue;
-    }
-    out.push(line);
-  }
-  return [...GRAMMAR_BLOCK_LINES.map((l) => baseIndent + l), ...out];
-}
-
-// 把语法补丁**合并**进已有的 ${schema}.custom.yaml —— 绝不覆盖用户自己的 patch。
-function mergeGrammarPatch(text) {
-  const lines = String(text == null ? '' : text).split('\n');
-  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
-
-  // ① plum Rx：`- patch/+:` 形态
-  const rx = findRxPatchBody(lines);
-  const container = rx || { header: findPatchLine(lines), baseIndent: '  ' };
-
-  if (container.header < 0) {
-    // 两种容器都没有 → 新建扁平 `patch:`
-    return `${[...lines, 'patch:', ...GRAMMAR_BLOCK_LINES.map((l) => `  ${l}`)].join('\n')}\n`;
-  }
-
-  const headerIndent = /^\s*/.exec(lines[container.header])[0];
-  // 容器体的范围：头行之后、缩进仍深于头行的行（尾部空行不算入）
-  let start = container.header + 1;
-  let end = start;
-  for (let i = start; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.trim() === '') continue;
-    if (/^\s*/.exec(line)[0].length <= headerIndent.length) break;
-    end = i + 1;
-  }
-  while (end > start && lines[end - 1].trim() === '') end -= 1;
-
-  const merged = mergeIntoPatchBody(lines.slice(start, end), container.baseIndent);
-  return `${[...lines.slice(0, start), ...merged, ...lines.slice(end)].join('\n')}\n`;
-}
-
-// 为方案启用万象语法模型。
-function applyGrammarPatch(ctx, schema) {
-  const p = grammarCustomPath(schema);
-  const existing = readBeforeOverwrite(p);
-  if (existing.trim() === '') {
-    paths.writeText(p, GRAMMAR_PATCH_TEXT);
-    ctx.log('ok', `已为 ${schema} 启用万象语法模型`);
-    return;
-  }
-  const merged = mergeGrammarPatch(existing);
-  if (merged === existing) { ctx.log('ok', `${schema} 的语法模型配置已是最新，无需改动`); return; }
-  paths.writeText(p, merged);
-  ctx.log('ok', `已把语法补丁合并进 ${schema}.custom.yaml（你原有的 patch 内容已保留）`);
-  ctx.log('info', `  ${p}`);
-}
-
-/** removeGrammarPatch 的安全护栏：文件除语法补丁外不得含其他配置（注释行忽略）。 */
-const GRAMMAR_PATCH_LINES = new Set([
-  '__patch:', '- patch/+:', 'patch:', 'grammar:', 'language: wanxiang-lts-zh-hans',
-  'collocation_max_length: 6', 'collocation_min_length: 3', 'collocation_penalty: -14',
-  'non_collocation_penalty: -6', 'weak_collocation_penalty: -100', 'rear_penalty: -20',
-  'translator/contextual_suggestions: false', 'translator/max_homophones: 8',
-]);
-
-/** 为方案停用万象：删除仅承载语法补丁的 ${schema}.custom.yaml；含其他配置则拒绝并提示手动处理。 */
-function removeGrammarPatch(ctx, schema) {
-  const p = grammarCustomPath(schema);
-  if (!paths.exists(p)) { ctx.log('info', `${schema} 未启用语法模型，无需移除`); return; }
-  const text = readBeforeOverwrite(p);
-  if (text.trim() === '') {
-    // 空文件：没有任何补丁可移除，但仍按存在处理（下面会删掉这个空文件）
-    ctx.log('info', `${schema}.custom.yaml 为空，直接删除`);
-  }
-  const foreign = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#') && !GRAMMAR_PATCH_LINES.has(l));
-  if (foreign.length) {
-    throw new AppError(ERR.FORBIDDEN, `${schema}.custom.yaml 含语法补丁之外的配置，为避免误删请手动处理：${p}`, foreign.slice(0, 3).join(' | '));
-  }
-  try { fs.unlinkSync(p); }
-  catch (err) { throw new AppError(ERR.IO_ERROR, `删除 ${p} 失败`, String(err && err.message)); }
-  ctx.log('ok', `已移除 ${schema} 的万象语法模型补丁（重新部署后生效）`);
-}
-
-/** 安装 / 更新万象模型步骤：直接从 RIME-LMDG 官方 release 下载（与 plum 配方的 download_files 同源同 URL），不碰任何方案配置。 */
+/** 安装 / 更新万象模型步骤：直接从 RIME-LMDG 官方 release 下载，不碰任何方案配置。 */
 function grammarDownloadStep() {
   return {
     id: 'download', title: `下载万象模型（${GRAMMAR_MODEL_NAME}，约 400MB）`, timeoutMs: NET_TIMEOUT,
@@ -698,7 +432,7 @@ function grammarDownloadStep() {
 
 // —— 万象拼音（整包发行版）——
 // 与上面的「万象语法模型」是两件事：这里是 amzxyz/rime-wanxiang 的完整方案包
-// （方案 + 词库 + lua + opencc）。官方只以 zip 发布，解压进 Rime 用户目录即可，不走 plum。
+// （方案 + 词库 + lua + opencc）。官方只以 zip 发布，解压进 Rime 用户目录即可。
 const WANXIANG_RELEASE_API = 'https://api.github.com/repos/amzxyz/rime-wanxiang/releases/latest';
 /** 四种官方发行 + 两种双拼辅助码包（都是独立整包，只有主方案 id 不同） */
 const WANXIANG_EDITIONS = Object.freeze({
@@ -802,54 +536,91 @@ function copyWanxiangTree(ctx, srcDir) {
   return { copied, kept, backedUp, backupDir: backedUp > 0 ? backupDir : null };
 }
 
-/** 包的 default.yaml 只列 wanxiang；本机若还装着雾凇，把它追加回 schema_list，避免装完切不回来。
- *  插入位置在所有生效条目之后，万象仍是默认方案。 */
-function keepRimeIceInSchemaList(ctx) {
-  if (!paths.exists(paths.RIME_MAIN_SCHEMA)) return;
-  const p = wanxiangPath('default.yaml');
-  const text = readTextSafe(p);
-  if (text === null || /^\s*-\s*schema:\s*["']?rime_ice/m.test(text)) return;
-  const lines = text.split('\n');
-  const head = lines.findIndex((l) => /^schema_list\s*:/.test(l));
-  if (head < 0) return;
-  let at = -1;
+/** 把一条方案插进 YAML 文本的 `schema_list:` 里。
+ *  @returns 新文本；文件里没有 schema_list / 已经列着该方案 → null（调用方据此判断是否要写盘）。
+ *  @param atEnd true=插在最后一条之后（不抢默认）；false=插在第一条之前（成为默认方案）。 */
+function insertSchemaIntoList(text, schema, atEnd) {
+  const listed = new RegExp(`^[ \\t]*-[ \\t]*schema:[ \\t]*["']?${escapeRe(schema)}["']?[ \\t]*(?:#.*)?$`, 'm');
+  if (listed.test(text)) return null;
+  const lines = String(text).split('\n');
+  // 头部可能缩进（default.custom.yaml 里它在 `patch:` 之下），所以不能锚定列 0
+  const head = lines.findIndex((l) => /^\s*schema_list\s*:/.test(l));
+  if (head < 0) return null;
+  const headerIndent = /^\s*/.exec(lines[head])[0].length;
+  let first = -1;
+  let last = -1;
+  let itemIndent = null;
   for (let i = head + 1; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\s*-\s*schema:/.test(line)) at = i;
-    else if (line.trim() !== '' && !/^\s/.test(line)) break; // 回到顶格 = 出了 schema_list
+    if (line.trim() === '') continue;
+    if (/^\s*/.exec(line)[0].length <= headerIndent) break; // 回到同级 = 出了 schema_list
+    const m = /^(\s*)-\s*schema:/.exec(line);
+    if (!m) continue;
+    if (first < 0) { first = i; itemIndent = m[1]; }
+    last = i;
   }
-  if (at < 0) return;
-  lines.splice(at + 1, 0, '  - schema: rime_ice');
-  paths.writeText(p, lines.join('\n'));
-  ctx.log('ok', '已把雾凇拼音（rime_ice）留在方案选单里（万象仍为默认）');
+  const newLine = (indent) => `${indent}- schema: ${schema}`;
+  if (first < 0) {
+    // 空的 schema_list（或者只有注释）→ 直接补一条
+    lines.splice(head + 1, 0, newLine(' '.repeat(headerIndent + 2)));
+  } else if (atEnd) {
+    lines.splice(last + 1, 0, newLine(itemIndent));
+  } else {
+    lines.splice(first, 0, newLine(itemIndent));
+  }
+  return lines.join('\n');
+}
+
+/** 改写前先留底（与整包覆盖同一个备份根目录），返回备份路径。 */
+function backupRimeFile(name) {
+  const src = wanxiangPath(name);
+  const text = readTextSafe(src);
+  if (text === null) return null;
+  const dest = path.join(paths.CACHE_DIR, 'rime-wanxiang-backup', String(Date.now()), name);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(src, dest);
+  return dest;
+}
+
+/** 删掉 schema_list 里指向已不存在文件的条目（换发行版、或以前装过别的方案都会留下这类死条目）。 */
+function pruneStaleSchemaLines(text) {
+  return String(text).split('\n').filter((line) => {
+    const m = /^\s*-\s*schema:\s*["']?([\w-]+)["']?\s*(?:#.*)?$/.exec(line);
+    if (!m) return true;
+    return paths.exists(wanxiangPath(m[1] + '.schema.yaml'));
+  }).join('\n');
+}
+
+/** 让万象在方案选单里真的可见。
+ *  坑：若用户有 default.custom.yaml 且它 patch 了 schema_list，会把 default.yaml 整段盖掉
+ *  —— 那样万象既不进选单、也不会被编译，表现就是「装完一点变化都没有」。 */
+function ensureWanxiangVisible(ctx) {
+  const wan = wanxiangInstalledSchema();
+  if (!wan) return;
+
+  const custom = wanxiangPath('default.custom.yaml');
+  const customRaw = readTextSafe(custom);
+  if (customRaw === null) return;
+  const pruned = pruneStaleSchemaLines(customRaw);
+  if (pruned !== customRaw) {
+    backupRimeFile('default.custom.yaml');
+    paths.writeText(custom, pruned);
+    ctx.log('ok', '已清掉 default.custom.yaml 里指向不存在方案的死条目');
+  }
+  const next = insertSchemaIntoList(pruned, wan, false); // 置顶 = 默认方案
+  if (next !== null) {
+    const bak = backupRimeFile('default.custom.yaml');
+    paths.writeText(custom, next);
+    ctx.log('ok', `default.custom.yaml 的 schema_list 已补上 ${wan}`);
+    ctx.log('info', `  它原本会盖掉 default.yaml 的方案列表，不改这里万象根本不会出现在选单里${bak ? `（原件备份：${bak}）` : ''}`);
+  }
 }
 
 const DEPLOY_STEP = { id: 'deploy', title: '重新部署', run: async (ctx) => { await deployRime(ctx); } };
 
 const actions = {
-  /** 安装 / 更新词库：先判断本地是否已安装——
-   *  未安装 → 按默认配置完整安装一次；已安装 → 仅更新词库（同一条官方命令）。 */
-  install_or_update: {
-    title: '安装/更新词库',
-    destructive: false,
-    steps: () => {
-      const installed = paths.exists(paths.RIME_MAIN_SCHEMA);
-      return [
-        {
-          id: 'check', title: '检查本地安装状态',
-          run: async (ctx) => {
-            if (installed) ctx.log('info', `已检测到主方案（${paths.RIME_MAIN_SCHEMA}），本次执行词库更新`);
-            else ctx.log('info', '未检测到本地安装，本次将按默认配置完整安装雾凇拼音');
-          },
-        },
-        ...installBaseSteps(installed),
-        DEPLOY_STEP,
-      ];
-    },
-  },
-
   /** 安装 / 更新万象拼音（整包发行版）：下载 zip → 解压 → 铺进 Rime 目录 → 补模型 → 重新部署。
-   *  包里自带的 default.yaml 会接管方案选单（已有的雾凇会保留在选单里）。 */
+   *  包里自带的 default.yaml 会接管方案选单。 */
   install_wanxiang: {
     title: '安装/更新万象拼音',
     destructive: true,
@@ -888,11 +659,20 @@ const actions = {
               await exec.runLogged(ctx, '解压发行包', 'unzip', ['-q', '-o', zip, '-d', pkg]);
               const r = copyWanxiangTree(ctx, pkg);
               if (r.backedUp > 0) ctx.log('info', `${r.backedUp} 个同名文件已备份到 ${r.backupDir}`);
-              keepRimeIceInSchemaList(ctx);
               const schema = wanxiangInstalledSchema();
               if (schema) ctx.log('ok', `主方案已就位：${schema}（${WANXIANG_SCHEMA_NAMES[schema] || schema}）`);
             } finally {
               fs.rmSync(dir, { recursive: true, force: true });
+            }
+          },
+        },
+        // 方案选单归属：包的 default.yaml 已接管，但用户自带的 default.custom.yaml 可能整段盖掉它
+        {
+          id: 'schemalist', title: '修正方案选单',
+          run: async (ctx) => {
+            ensureWanxiangVisible(ctx);
+            if (wanxiangInstalledSchema()) {
+              ctx.log('info', '部署完成后在输入法里按 F4 或 Ctrl+` 选「万象拼音」即可开始使用');
             }
           },
         },
@@ -903,40 +683,11 @@ const actions = {
     },
   },
 
-  /** 安装 / 更新万象模型：仅下载模型文件（已存在则覆盖更新），不改任何方案配置。
-   *  与「应用到方案」分离——首次使用可先只下载，之后再选方案应用。 */
+  /** 安装 / 更新万象模型：仅下载模型文件（已存在则覆盖更新），不改任何方案配置。 */
   install_grammar: {
     title: '安装/更新万象模型',
     destructive: false,
     steps: () => [grammarDownloadStep()],
-  },
-
-  /** 应用万象模型到指定方案：写 ${schema}.custom.yaml 语法补丁 + 重新部署（confirm）。
-   *  前置：模型文件已下载（不要求主方案——补丁本身独立于主方案安装状态）。 */
-  apply_grammar: {
-    title: '应用语法模型到方案',
-    destructive: true,
-    steps: (params) => {
-      const schema = resolveScheme(params.schema, true);
-      return [
-        { id: 'check', title: '检查万象模型', run: async (ctx) => { requireGrammarModel(ctx); } },
-        { id: 'write', title: `为 ${schema} 启用万象`, run: async (ctx) => { applyGrammarPatch(ctx, schema); } },
-        DEPLOY_STEP,
-      ];
-    },
-  },
-
-  /** 从指定方案移除万象模型补丁：删除仅承载补丁的 ${schema}.custom.yaml + 重新部署（confirm）。 */
-  remove_grammar: {
-    title: '从方案移除语法模型',
-    destructive: true,
-    steps: (params) => {
-      const schema = resolveScheme(params.schema, true);
-      return [
-        { id: 'remove', title: `移除 ${schema} 的语法补丁`, run: async (ctx) => { removeGrammarPatch(ctx, schema); } },
-        DEPLOY_STEP,
-      ];
-    },
   },
 
   /** 应用外观（皮肤 / 布局）——危险操作：写 squirrel.custom.yaml（confirm:true） */
@@ -960,70 +711,6 @@ const actions = {
 
 /** GET /api/rime/skins → SkinResult */
 async function querySkins() { return readSkins(); }
-
-const RIME_ICE_DICT_RAW = 'https://raw.githubusercontent.com/iDvel/rime-ice/main/rime_ice.dict.yaml';
-// 词库分片目录的提交 Atom 源（非 GitHub REST API：无认证限流问题）。
-const RIME_ICE_DICT_ATOMS = [
-  'https://github.com/iDvel/rime-ice/commits/main/cn_dicts.atom',
-  'https://github.com/iDvel/rime-ice/commits/main/en_dicts.atom',
-];
-
-// 解析 Atom feed 第一条 <entry> 的 updated/title（纯函数）。
-function parseAtomLatest(xml) {
-  const entry = /<entry>([\s\S]*?)<\/entry>/.exec(String(xml == null ? '' : xml));
-  if (!entry) return null;
-  const d = /<updated>([^<]+)<\/updated>/.exec(entry[1]);
-  const t = /<title>([\s\S]*?)<\/title>/.exec(entry[1]);
-  if (!d || !t) return null;
-  return { date: d[1].trim(), title: t[1].replace(/\s+/g, ' ').trim().slice(0, 120) };
-}
-
-/** 本地词库最近同步时间：主 dict + cn_dicts/ + en_dicts/ 下 yaml 的最大 mtime（ms；无文件时 null）。 */
-function localDictMtime() {
-  let latest = 0;
-  const dirs = [null, paths.RIME_CN_DICTS, paths.RIME_EN_DICTS];
-  const files = [paths.RIME_MAIN_DICT];
-  for (const d of dirs) {
-    if (!d) continue;
-    try {
-      for (const f of fs.readdirSync(d)) {
-        if (f.endsWith('.yaml')) files.push(d + '/' + f);
-      }
-    } catch { /* 目录不存在（旧版安装），忽略 */ }
-  }
-  for (const p of files) {
-    try { latest = Math.max(latest, fs.statSync(p).mtimeMs); } catch { /* 忽略 */ }
-  }
-  return latest || null;
-}
-
-// GET /api/rime/upstream → 上游词库更新检测。
-async function queryUpstream() {
-  const localVersion = parseDictVersion(readTextSafe(paths.RIME_MAIN_DICT));
-  const localSyncedAt = localDictMtime();
-  const results = await Promise.all(RIME_ICE_DICT_ATOMS.map(async (url) => {
-    try {
-      const res = await exec.run('curl',
-        ['-fsSL', '--max-time', '30', url], { timeoutMs: 45_000 });
-      if (res.code === 0) return parseAtomLatest(res.stdout);
-      return null;
-    } catch { return null; }
-  }));
-  const found = results.filter(Boolean).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-  const upstreamLatest = found[0] || null;
-  const remoteError = upstreamLatest ? null : '上游提交记录拉取失败（两个词库目录均未成功）';
-  const commitMs = upstreamLatest ? Date.parse(upstreamLatest.date) : NaN;
-  const upToDate = (localSyncedAt && Number.isFinite(commitMs)) ? localSyncedAt >= commitMs : null;
-  return {
-    localVersion,
-    localSyncedAt,
-    upstreamLatest,
-    upToDate,
-    remoteError,
-    dictUrl: RIME_ICE_DICT_RAW,
-    checkedAt: Date.now(),
-  };
-}
 
 // 拉取万象模型在上游的 size 与上传时间（两级兜底）。
 async function fetchGrammarRemote() {
@@ -1078,11 +765,9 @@ async function queryGrammarUpstream() {
 
 export function statusSnapshot() {
   const dirExists = paths.exists(paths.RIME_DIR);
-  const plumExists = paths.exists(paths.PLUM_DIR);
-  // 主方案：雾凇拼音 或 万象拼音（两者都是完整方案，装任一即可用）
-  const rimeIceExists = paths.exists(paths.RIME_MAIN_SCHEMA);
+  // 主方案就是万象：方案文件在不在
   const wanxiangSchema = wanxiangInstalledSchema();
-  const mainSchemaExists = rimeIceExists || !!wanxiangSchema;
+  const mainSchemaExists = !!wanxiangSchema;
   const wanxiangVer = wanxiangVersion();
   const squirrelDeployable = paths.exists(paths.SQUIRREL_BIN);
 
@@ -1093,10 +778,7 @@ export function statusSnapshot() {
     status: (dirExists && mainSchemaExists && squirrelDeployable) ? 'ok' : 'warn',
     dirExists,
     dir: paths.RIME_DIR,
-    plumExists,
-    plumDir: paths.PLUM_DIR,
     mainSchemaExists,
-    rimeIceExists,
     wanxiangSchema,
     wanxiangVersion: wanxiangVer,
     squirrelDeployable,
@@ -1107,19 +789,14 @@ export function statusSnapshot() {
   };
 }
 
-// 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 8 方案 + 4 布局 + 皮肤来源。
+// 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 4 布局 + 皮肤来源 + 万象发行版。
 async function queryAppearance() {
   return {
     status: statusSnapshot(),
     current: readCurrentAppearance(),
     currentSchema: readCurrentSchema(),
-    schemes: candidateSchemes().map((id) => {
-      const i = SCHEME_IDS.indexOf(id);
-      return { id, name: i >= 0 ? SCHEME_NAMES[i] : (WANXIANG_SCHEMA_NAMES[id] || id) };
-    }),
     layouts: LAYOUTS.map((l) => ({ ...l })),
     grammarModels: readGrammarModels(),
-    grammarApplied: readGrammarApplied(),
     // 万象拼音可选的发行版（静态表，不需要联网）
     wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({ id, label: e.label })),
   };
@@ -1160,7 +837,6 @@ export default {
     status: async () => statusSnapshot(),
     skins: querySkins,
     appearance: queryAppearance,
-    upstream: queryUpstream,
     grammarUpstream: queryGrammarUpstream,
     wanxiang: queryWanxiang,
   },
