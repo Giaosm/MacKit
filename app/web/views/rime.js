@@ -216,30 +216,39 @@ export default {
       const w = S.wanxiang;
       const editionId = editions.some((e) => e.id === S.wanxiangEdition) ? S.wanxiangEdition : 'base';
       const chosenEdition = editions.find((e) => e.id === editionId);
-      // 按「下拉框选中的这一套」判断装没装，而不是按 F4 当前在用哪套
-      const installed = chosenEdition
+      // 按「下拉框选中的这一套」判断：enabled=已在选单，ready=本地有主方案文件
+      const enabled = chosenEdition
         ? !!chosenEdition.installed
         : !!(st.wanxiangSchema || (w && w.installed));
-      const upd = installed && !!(w && !w.remoteError && w.upToDate === false);
+      const ready = chosenEdition
+        ? !!chosenEdition.ready
+        : !!(st.wanxiangSchema || (w && w.installed));
+      const upd = enabled && !!(w && !w.remoteError && w.upToDate === false);
       const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
 
       const sel = el('select', {
         style: 'max-width:300px',
         on: { change: (e) => { S.wanxiangEdition = e.target.value; render(); } },
       }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
-      // 装了且最新 → 锁灰「✓ 已安装」；有更新 → 可点「⬆ 更新」；没装 → 可点「⬇ 安装」
-      const locked = installed && !upd;
-      const btnText = upd ? '⬆ 更新' : installed ? '✓ 已安装' : '⬇ 安装';
+      const isClose = enabled && !upd;
+      const btnText = upd ? '⬆ 更新' : enabled ? '关闭' : ready ? '启用' : '⬇ 安装';
       const installBtn = el('button', {
-        class: 'btn' + (locked ? '' : ' btn--primary'),
-        type: 'button', disabled: !envOk || locked,
+        class: 'btn' + (isClose ? '' : ' btn--primary'),
+        type: 'button', disabled: !envOk,
         text: btnText,
         title: upd
           ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击下载并置顶`
-          : installed
-            ? '已安装且是最新版；换方案按 F4 或 Ctrl+~'
-            : '下载官方整包并铺进 ~/Library/Rime，装完自动重新部署',
-        on: { click: () => installWanxiang(editionId) },
+          : enabled
+            ? '从方案选单移除，本地文件保留，随时可再启用'
+            : ready
+              ? '方案文件已在本地，只加入方案选单并置顶，不下载'
+              : '下载官方整包并铺进 ~/Library/Rime，装完自动重新部署',
+        on: { click: () => {
+          if (upd) installWanxiang(editionId);
+          else if (enabled) disableWanxiang(editionId);
+          else if (ready) enableWanxiang(editionId);
+          else installWanxiang(editionId);
+        } },
       });
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
@@ -247,10 +256,12 @@ export default {
         disabled: S.checkingWanxiang,
         on: { click: () => checkWanxiang(true) },
       });
-      const schemaId = st.wanxiangSchema || (w && w.schema) || '';
-      const stateLine = distStateLine(installed
-        ? `已安装：${schemaId}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}`
-        : '未安装');
+      const schemaId = (chosenEdition && chosenEdition.schema) || st.wanxiangSchema || (w && w.schema) || '';
+      const stateLine = distStateLine(enabled
+        ? `已启用：${schemaId}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}`
+        : ready
+          ? `本地已有：${schemaId}（未启用）`
+          : '未安装');
       return distRow('万象', sel, installBtn, checkBtn, stateLine, wanxiangUpstreamLine());
     }
 
@@ -261,29 +272,39 @@ export default {
       const r = S.rice;
       const schemeId = schemes.some((e) => e.id === S.riceScheme) ? S.riceScheme : 'rime_ice';
       const chosenScheme = schemes.find((e) => e.id === schemeId);
-      // 同上：按所选主方案判断装没装，跟 F4 当前选中项无关
-      const installed = chosenScheme
+      // 雾凇首次安装已把 8 套方案文件铺好：installed=已在选单，ready=本地文件齐全
+      const enabled = chosenScheme
         ? !!chosenScheme.installed
         : !!(st.riceSchema || (r && r.installed));
-      const upd = installed && !!(r && !r.remoteError && r.upToDate === false);
+      const ready = chosenScheme
+        ? !!chosenScheme.ready
+        : !!(r && r.installed);
+      const upd = enabled && !!(r && !r.remoteError && r.upToDate === false);
       const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
 
       const sel = el('select', {
         style: 'max-width:300px',
         on: { change: (e) => { S.riceScheme = e.target.value; render(); } },
       }, schemes.map((e) => el('option', { value: e.id, text: e.label, selected: schemeId === e.id })));
-      const locked = installed && !upd;
-      const btnText = upd ? '⬆ 更新' : installed ? '✓ 已安装' : '⬇ 安装';
+      const isClose = enabled && !upd;
+      const btnText = upd ? '⬆ 更新' : enabled ? '关闭' : ready ? '启用' : '⬇ 安装';
       const installBtn = el('button', {
-        class: 'btn' + (locked ? '' : ' btn--primary'),
-        type: 'button', disabled: !envOk || locked,
+        class: 'btn' + (isClose ? '' : ' btn--primary'),
+        type: 'button', disabled: !envOk,
         text: btnText,
         title: upd
           ? `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击拉取并置顶`
-          : installed
-            ? '已安装且是最新版；换方案按 F4 或 Ctrl+~'
-            : '拉取 main 分支最新快照并铺进 ~/Library/Rime',
-        on: { click: () => installRice(schemeId) },
+          : enabled
+            ? '从方案选单移除，本地文件保留，随时可再启用'
+            : ready
+              ? '方案文件已在本地，只加入方案选单并置顶，不下载'
+              : '拉取 main 分支最新快照并铺进 ~/Library/Rime',
+        on: { click: () => {
+          if (upd) installRice(schemeId);
+          else if (enabled) disableRice(schemeId);
+          else if (ready) enableRice(schemeId);
+          else installRice(schemeId);
+        } },
       });
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
@@ -291,10 +312,11 @@ export default {
         disabled: S.checkingRice,
         on: { click: () => checkRice(true) },
       });
-      const schemaId = st.riceSchema || (r && r.schema) || '';
-      const stateLine = distStateLine(installed
-        ? `已安装：${schemaId}${st.riceVersion ? `（词库 ${st.riceVersion}）` : ''}`
-        : '未安装');
+      const stateLine = distStateLine(enabled
+        ? `已启用：${schemeId}${st.riceVersion ? `（词库 ${st.riceVersion}）` : ''}`
+        : ready
+          ? `本地已有：${schemeId}（未启用）`
+          : '未安装');
       return distRow('雾凇', sel, installBtn, checkBtn, stateLine, riceUpstreamLine());
     }
 
@@ -366,6 +388,36 @@ export default {
       try { await ctx.runTask('rime', 'install_rice', { schema: schemeId }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
+    /** 启用本地已有的雾凇方案：首次安装已把 8 套方案铺好，这里只改方案选单。 */
+    async function enableRice(schemeId) {
+      const label = ((S.appearance && S.appearance.riceSchemes) || []).find((e) => e.id === schemeId);
+      const labelText = (label || {}).label || schemeId;
+      const ok = await ui.confirmDialog({
+        title: '启用雾凇方案', confirmLabel: '启用',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将「${labelText}」加入方案选单并置顶，随后重新部署。` }),
+          el('p', { class: 'muted section', text: '方案文件在本地已经齐全，这一步不下载整包；想拉取上游 main 的最新内容请用「⬆ 更新」。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'enable_rice', { schema: schemeId }); } catch { /* runTask 内部已 toast */ }
+    }
+
+    /** 关闭雾凇方案：从方案选单移除，本地文件保留。 */
+    async function disableRice(schemeId) {
+      const label = ((S.appearance && S.appearance.riceSchemes) || []).find((e) => e.id === schemeId);
+      const labelText = (label || {}).label || schemeId;
+      const ok = await ui.confirmDialog({
+        title: '关闭雾凇方案', confirmLabel: '关闭',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将「${labelText}」从方案选单移除，随后重新部署。` }),
+          el('p', { class: 'muted section', text: '只改方案选单，不删本地方案文件；之后想用点「启用」即可，不用重新下载。移除后 F4 里不再出现这套方案。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'disable_rice', { schema: schemeId }); } catch { /* runTask 内部已 toast */ }
+    }
+
     /** 万象拼音上游版本结论行（null = 还在查）。 */
     function wanxiangUpstreamLine() {
       const w = S.wanxiang;
@@ -418,12 +470,42 @@ export default {
         body: el('div', {}, [
           el('p', { class: 'muted', text: `将下载「${labelText}」整包并解压到 ~/Library/Rime，随后重新部署。` }),
           el('p', { class: 'muted section', text: '缺语法模型时（约 400MB）会顺带下载一次。' }),
-          el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖，其余同名文件直接覆盖。已装雾凇的话，两套方案仍都留在选单里，装完可用 F4 或 Ctrl+~ 切换；想让切回的那套重新变成默认，需要重装一次。' }),
+          el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖，其余同名文件直接覆盖。已装雾凇的话，两套方案仍都留在选单里，装完可用 F4 或 Ctrl+~ 切换；想让切回的那套重新变成默认，点它的「启用」即可，不用重装。' }),
           el('p', { class: 'muted section', text: `装完按 F4 或 Ctrl+~ 选「${labelText}」。` }),
         ]),
       });
       if (!ok) return;
       try { await ctx.runTask('rime', 'install_wanxiang', { edition: editionId }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
+    }
+
+    /** 启用本地已有的万象发行版：只改方案选单，不下载整包。 */
+    async function enableWanxiang(editionId) {
+      const label = ((S.appearance && S.appearance.wanxiangEditions) || []).find((e) => e.id === editionId);
+      const labelText = (label || {}).label || editionId;
+      const ok = await ui.confirmDialog({
+        title: '启用万象方案', confirmLabel: '启用',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将「${labelText}」加入方案选单并置顶，随后重新部署。` }),
+          el('p', { class: 'muted section', text: '方案文件已在本地，这一步不下载整包；想拉取上游最新版本请用「⬆ 更新」。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'enable_wanxiang', { edition: editionId }); } catch { /* runTask 内部已 toast */ }
+    }
+
+    /** 关闭万象方案：从方案选单移除，本地文件保留。 */
+    async function disableWanxiang(editionId) {
+      const label = ((S.appearance && S.appearance.wanxiangEditions) || []).find((e) => e.id === editionId);
+      const labelText = (label || {}).label || editionId;
+      const ok = await ui.confirmDialog({
+        title: '关闭万象方案', confirmLabel: '关闭',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将「${labelText}」从方案选单移除，随后重新部署。` }),
+          el('p', { class: 'muted section', text: '只改方案选单，不删本地方案文件；之后想用点「启用」即可，不用重新下载。移除后 F4 里不再出现这套方案。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'disable_wanxiang', { edition: editionId }); } catch { /* runTask 内部已 toast */ }
     }
 
     /** 语法模型：万象方案自己声明了 grammar，这里只管下载/更新 .gram 文件。 */

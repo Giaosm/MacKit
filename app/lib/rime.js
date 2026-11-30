@@ -853,6 +853,44 @@ function ensureSchemaVisible(ctx, schema, label) {
   }
 }
 
+/** 从 schema_list 里删掉指定方案，返回新文本；没匹配返回 null。 */
+function removeSchemaFromList(text, schema) {
+  const lines = String(text == null ? '' : text).split('\n');
+  const head = lines.findIndex((l) => /^\s*schema_list\s*:/.test(l));
+  if (head < 0) return null;
+  const headerIndent = /^\s*/.exec(lines[head])[0].length;
+  const re = new RegExp(`^[ \\t]*-[ \\t]*schema:[ \\t]*["']?${escapeRe(schema)}["']?[ \\t]*(?:#.*)?$`);
+  const out = lines.slice();
+  let removed = false;
+  for (let i = head + 1; i < out.length; i += 1) {
+    const line = out[i];
+    if (!line.trim()) continue;
+    if (/^\s*/.exec(line)[0].length <= headerIndent) break;
+    if (!re.test(line)) continue;
+    out.splice(i, 1);
+    removed = true;
+    i -= 1;
+  }
+  return removed ? out.join('\n') : null;
+}
+
+/** 关闭方案：只从方案选单移除，本地方案文件一律保留，随时可再启用。 */
+function disableSchema(ctx, schema) {
+  const custom = rimePath('default.custom.yaml');
+  const raw = readTextSafe(custom);
+  let next = raw === null ? null : removeSchemaFromList(raw, schema);
+  if (next === null) {
+    // 没有补丁或补丁里没这条：按当前实际选单重建一份，排除目标
+    const rest = listedSchemas().filter((s) => s !== schema && paths.exists(rimePath(s + '.schema.yaml')));
+    if (!rest.length) throw new AppError(ERR.FORBIDDEN, '至少保留一个拼音方案', '先启用另一个方案，再关闭当前方案');
+    next = ['patch:', '  schema_list:', ...rest.map((s) => `    - schema: ${s}`)].join('\n');
+  }
+  const remaining = String(next).split('\n').filter((l) => /^\s*-\s*schema:/.test(l)).length;
+  if (!remaining) throw new AppError(ERR.FORBIDDEN, '至少保留一个拼音方案', '先启用另一个方案，再关闭当前方案');
+  paths.writeText(custom, next);
+  ctx.log('ok', `default.custom.yaml 的 schema_list 已移除 ${schema}（本地文件保留）`);
+}
+
 // —— 雾凇拼音（iDvel/rime-ice，直接跟 main）——
 // 官方正式 release 长期不发版（停在半年前），nightly 又是不在列表里的隐藏 tag：
 // 两者都不能当稳定来源。所以直接拉 main 分支快照，与仓库完全同步、不依赖任何 release 资产。
@@ -1019,6 +1057,67 @@ const actions = {
     },
   },
 
+  /** 仅启用本地已有的万象发行版：只改方案选单，不下载整包。 */
+  enable_wanxiang: {
+    title: '启用万象方案',
+    destructive: false,
+    steps: (params) => {
+      const wanted = String(params.edition == null ? '' : params.edition).trim();
+      const editionId = WANXIANG_EDITIONS[wanted] ? wanted : 'base';
+      const edition = WANXIANG_EDITIONS[editionId];
+      return [
+        {
+          id: 'check', title: '检查本地方案',
+          run: async (ctx) => {
+            requireSquirrel(ctx);
+            if (!paths.exists(rimePath(edition.schema + '.schema.yaml'))) {
+              throw new AppError(ERR.NOT_FOUND, `本地没有 ${edition.schema} 的方案文件`,
+                '先装一次这个发行版，之后启用就不用再下载了');
+            }
+            ctx.log('info', `目标方案：${WANXIANG_SCHEMA_NAMES[edition.schema] || edition.label}`);
+          },
+        },
+        {
+          id: 'schemalist', title: '加入方案选单',
+          run: async (ctx) => {
+            ensureSchemaVisible(ctx, edition.schema, '万象拼音');
+            ctx.log('ok', `已把 ${edition.schema} 加入方案选单并置顶（未下载整包）`);
+          },
+        },
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
+  /** 关闭万象方案：只从方案选单移除，本地文件保留，随时可再启用。 */
+  disable_wanxiang: {
+    title: '关闭万象方案',
+    destructive: false,
+    steps: (params) => {
+      const wanted = String(params.edition == null ? '' : params.edition).trim();
+      const editionId = WANXIANG_EDITIONS[wanted] ? wanted : 'base';
+      const edition = WANXIANG_EDITIONS[editionId];
+      return [
+        {
+          id: 'check', title: '检查方案选单',
+          run: async (ctx) => {
+            requireSquirrel(ctx);
+            if (!listedSchemas().includes(edition.schema)) throw new AppError(ERR.SKIP, '该方案不在选单里', '无需关闭');
+            ctx.log('info', `目标方案：${WANXIANG_SCHEMA_NAMES[edition.schema] || edition.label}`);
+          },
+        },
+        {
+          id: 'schemalist', title: '从方案选单移除',
+          run: async (ctx) => {
+            disableSchema(ctx, edition.schema);
+            ctx.log('info', '本地方案文件未删除，随时可以再启用');
+          },
+        },
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
   /** 安装 / 更新雾凇拼音：拉 main 分支快照 zip → 解压 → 铺进 Rime 目录 → 记基线 → 置顶方案 → 重新部署。
    *  与万象共用 ~/Library/Rime，装完两套方案都在选单里，切换靠 F4，不删对方文件。 */
   install_rice: {
@@ -1089,6 +1188,66 @@ const actions = {
             if (paths.exists(rimePath(schema + '.schema.yaml'))) {
               ctx.log('info', `按 F4 或 Ctrl+~ 选「${RICE_SCHEMA_NAMES[schema] || schema}」`);
             }
+          },
+        },
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
+  /** 仅启用本地已有的雾凇方案：首次安装时 8 个方案文件就全铺好了，
+   *  之后再启用别的方案只改 default.custom.yaml 并部署，不重复下载整包。 */
+  enable_rice: {
+    title: '启用雾凇方案',
+    destructive: false,
+    steps: (params) => {
+      const wanted = String(params.schema == null ? '' : params.schema).trim();
+      const schema = RICE_SCHEMA_IDS.includes(wanted) ? wanted : 'rime_ice';
+      return [
+        {
+          id: 'check', title: '检查本地方案',
+          run: async (ctx) => {
+            requireSquirrel(ctx);
+            if (!paths.exists(rimePath(schema + '.schema.yaml'))) {
+              throw new AppError(ERR.NOT_FOUND, `本地没有 ${schema} 的方案文件`,
+                '先装一次雾凇拼音，之后启用其他方案就不用再下载了');
+            }
+            ctx.log('info', `目标方案：${RICE_SCHEMA_NAMES[schema]}（雾凇）`);
+          },
+        },
+        {
+          id: 'schemalist', title: '加入方案选单',
+          run: async (ctx) => {
+            ensureSchemaVisible(ctx, schema, '雾凇拼音');
+            ctx.log('ok', `已把 ${schema} 加入方案选单并置顶（未下载整包）`);
+          },
+        },
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
+  /** 关闭雾凇方案：只从方案选单移除，本地文件保留，随时可再启用。 */
+  disable_rice: {
+    title: '关闭雾凇方案',
+    destructive: false,
+    steps: (params) => {
+      const wanted = String(params.schema == null ? '' : params.schema).trim();
+      const schema = RICE_SCHEMA_IDS.includes(wanted) ? wanted : 'rime_ice';
+      return [
+        {
+          id: 'check', title: '检查方案选单',
+          run: async (ctx) => {
+            requireSquirrel(ctx);
+            if (!listedSchemas().includes(schema)) throw new AppError(ERR.SKIP, '该方案不在选单里', '无需关闭');
+            ctx.log('info', `目标方案：${RICE_SCHEMA_NAMES[schema]}（雾凇）`);
+          },
+        },
+        {
+          id: 'schemalist', title: '从方案选单移除',
+          run: async (ctx) => {
+            disableSchema(ctx, schema);
+            ctx.log('info', '本地方案文件未删除，随时可以再启用');
           },
         },
         DEPLOY_STEP,
@@ -1268,13 +1427,16 @@ async function queryAppearance() {
     currentSchema: readCurrentSchema(),
     layouts: LAYOUTS.map((l) => ({ ...l })),
     grammarModels: readGrammarModels(),
-    // 万象拼音可选的发行版：installed 决定「安装 / 更新 / 已安装」
+    // 万象发行版：installed=已在选单/启用；ready=主方案文件已在本地（启用不必再下载）
     wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({
-      id, label: e.label, schema: e.schema, installed: isInstalled(e.schema),
+      id, label: e.label, schema: e.schema,
+      installed: isInstalled(e.schema),
+      ready: paths.exists(rimePath(e.schema + '.schema.yaml')),
     })),
-    // 雾凇拼音可选的主方案，同上
+    // 雾凇可选主方案：installed=已在选单/启用；ready=本地已有快照文件（启用不必再下载）
     riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({
       id, label, installed: isInstalled(id),
+      ready: paths.exists(RICE_BASELINE) && paths.exists(rimePath(id + '.schema.yaml')),
     })),
   };
 }
