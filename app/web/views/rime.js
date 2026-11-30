@@ -223,15 +223,17 @@ export default {
         style: 'max-width:300px',
         on: { change: (e) => { S.wanxiangEdition = e.target.value; render(); } },
       }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
+      // 三态：没装 → 安装；有更新 → 更新；已装且最新 → 锁灰（方案切换用 F4 / Ctrl+~，状态卡有提示）
+      const btnText = !installed ? '⬇ 安装' : upd ? '⬆ 更新' : '✓ 已安装';
       const installBtn = el('button', {
         class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button', disabled: !envOk,
-        text: !installed ? '⬇ 安装' : (upd ? '⬆ 更新' : '重新安装'),
+        type: 'button', disabled: !envOk || (installed && !upd),
+        text: btnText,
         title: !installed
           ? '下载官方整包并铺进 ~/Library/Rime，装完自动重新部署'
           : upd
             ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击更新`
-            : '已安装：可换发行版重装，或用同一版本强制重装',
+            : '已安装且是最新版；换方案按 F4 或 Ctrl+~',
         on: { click: () => installWanxiang(editionId) },
       });
       const checkBtn = el('button', {
@@ -261,15 +263,16 @@ export default {
         style: 'max-width:300px',
         on: { change: (e) => { S.riceScheme = e.target.value; render(); } },
       }, schemes.map((e) => el('option', { value: e.id, text: e.label, selected: schemeId === e.id })));
+      const btnText = !installed ? '⬇ 安装' : upd ? '⬆ 更新' : '✓ 已安装';
       const installBtn = el('button', {
         class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button', disabled: !envOk,
-        text: !installed ? '⬇ 安装' : (upd ? '⬆ 更新' : '重新安装'),
+        type: 'button', disabled: !envOk || (installed && !upd),
+        text: btnText,
         title: !installed
           ? '拉取 main 分支最新快照并铺进 ~/Library/Rime'
           : upd
             ? `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击更新`
-            : '已安装：可换主方案重装，或用同一版本强制重装',
+            : '已安装且是最新版；换方案按 F4 或 Ctrl+~',
         on: { click: () => installRice(schemeId) },
       });
       const checkBtn = el('button', {
