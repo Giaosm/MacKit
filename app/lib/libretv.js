@@ -22,9 +22,13 @@ const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const LOG_TAIL_BYTES = 128 * 1024;
 const STATUS_CACHE_MS = 2_000;
 
-const RELEASE_API = 'https://api.github.com/repos/LibreSpark/LibreTV/releases/latest';
+/** GitHub API 未认证只有 60 次/小时，很容易撞 403；直接读 releases/latest 页面。 */
+const RELEASE_PAGE_URL = 'https://github.com/LibreSpark/LibreTV/releases/latest';
+const RELEASE_DOWNLOAD_BASE = 'https://github.com/LibreSpark/LibreTV/releases/download';
 /** `libretv-2.24.0-standalone.tar.gz` */
 const ASSET_RE = /^libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz$/;
+/** 从 releases 页面的 HTML 里抠资产名（页面里是完整路径/链接，不能锚定首尾） */
+const ASSET_NAME_RE = /libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz/;
 /** 只认纯数字版本目录名（自己解压出来的），避免把别的东西当版本 */
 const VERSION_DIR_RE = /^\d+(?:\.\d+)*$/;
 
@@ -244,31 +248,46 @@ function runNet(ctx, desc, args, extra = {}) {
   return exec.runLogged(ctx, desc, 'curl', args, { timeoutMs: DOWNLOAD_TIMEOUT_MS, ...extra });
 }
 
-// 查最新 release：版本号 + standalone 包地址 + SHA256SUMS 地址。
+/** HEAD 一下资产链接取大小；拿不到就当 0，不影响安装。 */
+async function probeAssetSize(url) {
+  try {
+    const res = await exec.run('curl', ['-sSIL', '--max-time', '30', url], { timeoutMs: 45_000 });
+    const all = [...String(res.stdout || '').matchAll(/content-length:\s*(\d+)/gi)];
+    const hit = all[all.length - 1];
+    return hit ? Number(hit[1]) || 0 : 0;
+  } catch { return 0; }
+}
+
+/** 查最新 release：版本号 + standalone 包地址 + SHA256SUMS 地址。
+ *  走 releases/latest 页面而不是 GitHub API：未认证 API 60 次/小时，共用出口 IP 时很容易撞 403。 */
 async function fetchLatestRelease(ctx) {
+  ctx.log('info', '正在查询 LibreTV 最新版本…');
   let res;
   try {
-    res = await runNet(ctx, '查询 LibreTV 最新版本',
-      ['-fsSL', '--max-time', '60', '-H', 'Accept: application/vnd.github+json', RELEASE_API],
-      { timeoutMs: 90_000 });
+    // 页面有 15 万字节 HTML，不能走 runLogged 逐行写日志，否则任务日志被刷爆
+    res = await exec.run('curl', ['-fsSL', '--max-time', '60', RELEASE_PAGE_URL], { timeoutMs: 90_000 });
+    if (res.code !== 0) {
+      throw new AppError(ERR.NET_UNREACHABLE, '查询最新版本失败', paths.tailLines(res.stderr || res.stdout));
+    }
   } catch (err) {
+    if (err instanceof AppError) throw err;
     throw new AppError(ERR.NET_UNREACHABLE, '查询最新版本失败', err && err.detail);
   }
-  let data;
-  try { data = JSON.parse(res.stdout); }
-  catch { throw new AppError(ERR.PARSE_FAILED, 'GitHub 返回的内容不是 JSON（可能被代理拦截）', paths.tailLines(res.stdout)); }
-  const version = String(data.tag_name || '').replace(/^v/i, '');
-  const asset = (data.assets || []).find((a) => a && ASSET_RE.test(String(a.name || '')));
-  if (!version || !asset) {
-    throw new AppError(ERR.PARSE_FAILED, '未能在 release 中找到 standalone 包',
-      `tag=${data.tag_name || '?'}，资产：${(data.assets || []).map((a) => a.name).join(', ') || '(无)'}`);
+  const html = String(res.stdout || '');
+  const assetHit = ASSET_NAME_RE.exec(html);
+  if (!assetHit) {
+    throw new AppError(ERR.PARSE_FAILED, '未能在 releases 页面找到 standalone 包',
+      `${RELEASE_PAGE_URL} 里没有匹配 ${ASSET_NAME_RE.source}`);
   }
-  const sums = (data.assets || []).find((a) => a && a.name === 'SHA256SUMS');
+  const version = assetHit[1];
+  const assetName = assetHit[0];
+  const base = `${RELEASE_DOWNLOAD_BASE}/v${version}`;
+  const url = `${base}/${assetName}`;
   return {
     version,
-    asset: { name: asset.name, url: asset.browser_download_url, size: Number(asset.size) || 0 },
-    sumsUrl: sums ? sums.browser_download_url : null,
-    publishedAt: data.published_at || null,
+    asset: { name: assetName, url, size: await probeAssetSize(url) },
+    sumsUrl: `${base}/SHA256SUMS`,
+    publishedAt: (/<relative-time[^>]*datetime="([^"]+)"/.exec(html) || [])[1] || null,
   };
 }
 
@@ -291,7 +310,8 @@ async function prepareVersion(ctx, rel) {
   }
   const tmp = path.join(os.tmpdir(), `mackit-libretv-${version}-${Date.now()}.tar.gz`);
   try {
-    ctx.log('info', `下载 ${rel.asset.name}（${(rel.asset.size / 1024 / 1024).toFixed(1)} MB）…`);
+    const sizeHint = rel.asset.size ? `（${(rel.asset.size / 1024 / 1024).toFixed(1)} MB）` : '';
+    ctx.log('info', `下载 ${rel.asset.name}${sizeHint}…`);
     try {
       await runNet(ctx, '下载 LibreTV 包',
         ['-fsSL', '--retry', '2', '--max-time', '1800', '-o', tmp, rel.asset.url]);
@@ -457,6 +477,7 @@ function prepareSteps(slot) {
     {
       id: 'fetch', title: '下载并解压',
       run: async (ctx) => {
+        if (!slot.rel) throw new AppError(ERR.SKIP, '版本查询失败，跳过下载');
         slot.version = await prepareVersion(ctx, slot.rel);
       },
     },
@@ -475,6 +496,7 @@ const actions = {
         {
           id: 'record', title: '记录安装版本',
           run: async (ctx) => {
+            if (!slot.version) throw new AppError(ERR.SKIP, '下载解压未完成，不记录版本');
             const st = readState();
             writeState({ version: slot.version, password: st.password || genPassword() });
             ctx.log('ok', `已安装 LibreTV v${slot.version}`);
