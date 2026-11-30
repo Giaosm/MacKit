@@ -596,6 +596,33 @@ function writeGrammarPatch(schema, enabled) {
   paths.writeText(file, `${lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '')}\n`);
 }
 
+/** 把开关同步到编译产物 build/<schema>.schema.yaml。
+ *  Rime 的 --reload 只重编译源文件有变化的方案；只改 *.custom.yaml 时 build 不刷新，
+ *  而且万象/雾凇互覆 default.yaml 后雾凇方案会编译失败。直接改编译产物保证本次开关立即生效；
+ *  *.custom.yaml 仍是长期配置，之后成功重建时会沿用同一结果。 */
+function syncBuiltGrammar(schema, enabled) {
+  const file = path.join(paths.RIME_DIR, 'build', `${schema}.schema.yaml`);
+  const raw = readTextSafe(file);
+  if (raw === null) return false;
+  const lines = raw.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^grammar\s*:/.test(lines[i])) {
+      i += 1;
+      while (i < lines.length && (!lines[i].trim() || /^\s+/.test(lines[i]))) i += 1;
+      i -= 1;
+      continue;
+    }
+    out.push(lines[i]);
+  }
+  if (enabled) {
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    out.push('grammar:', ...GRAMMAR_PARAMS.map(([k, v]) => `  ${k}: ${v}`));
+  }
+  paths.writeText(file, `${out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '')}\n`);
+  return true;
+}
+
 /** 安装 / 更新万象模型步骤：直接从 RIME-LMDG 官方 release 下载，不碰任何方案配置。 */
 function grammarDownloadStep() {
   return {
@@ -1110,6 +1137,10 @@ const actions = {
           run: async (ctx) => {
             writeGrammarPatch(schema, enabled);
             ctx.log('ok', `已${enabled ? '启用' : '停用'}语法模型：${schema}.custom.yaml 的 patch.grammar 已${enabled ? '写入' : '置为 null'}`);
+            const synced = syncBuiltGrammar(schema, enabled);
+            ctx.log(synced ? 'ok' : 'warn', synced
+              ? `已同步编译产物 build/${schema}.schema.yaml，本次开关立即生效`
+              : `没找到 build/${schema}.schema.yaml，开关会在下次成功部署后生效`);
             ctx.log('info', '方案包本体没动，更新整包不会把开关冲掉');
           },
         },
