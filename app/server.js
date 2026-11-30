@@ -263,13 +263,8 @@ const QUERY_ROUTES = Object.freeze([
   // 解隔离
   {
     path: '/api/unseal/precheck', module: 'unseal', query: 'precheck',
-    // 每条路径一个 `path=` 参数：路径名本身可能含 `|`，旧的 `paths=a|b|c` 拼接会让 items 与输入错位
-    // （旧形式仍兼容，供命令行用法）。
-    params: (url) => {
-      const many = url.searchParams.getAll('path');
-      const legacy = url.searchParams.get('paths');
-      return { paths: many.length > 0 ? many : (legacy ? legacy.split('|').filter((s) => s.length > 0) : []) };
-    },
+    // 每条路径一个 `path=` 参数：路径名本身可能含 `|`，拼接成一个串会让 items 与输入错位。
+    params: (url) => ({ paths: url.searchParams.getAll('path') }),
   },
   // 扫描 /Applications：有可见副作用的 GET（一轮几十个子进程、数秒），必须由界面发起 ——
   // 跨站 `<img src>` 这类不带 Origin 的子资源请求不得触发它（否则任意网页可反复打满 syspolicyd）。

@@ -133,7 +133,7 @@ export const PNPM_BIN = firstExisting(
   firstOnPath('pnpm') || `${BREW_PREFIX}/bin/pnpm`
 );
 
-export const PATH_PREFIX = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+const PATH_PREFIX = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 
 /** 注入子进程的真实 PATH：固定前缀 + 各工具自身目录（宿主 PATH 不继承，否则 nvm/fnm 装的 node 找不到） */
 export const EXEC_PATH = (() => {
@@ -156,7 +156,7 @@ export function ensureDirs() {
   if (dirModeFixed) return;
   dirModeFixed = true;
   for (const dir of [MACKIT_DIR, LOGS_DIR, HISTORY_DIR, CACHE_DIR]) {
-    try { fs.chmodSync(dir, 0o700); } catch { /* 历史遗留目录可能不属于自己 */ }
+    try { fs.chmodSync(dir, 0o700); } catch { /* 目录可能不属于当前用户，chmod 失败不致命 */ }
   }
 }
 

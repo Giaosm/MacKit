@@ -8,6 +8,7 @@ import * as store from './store.js';
 import * as exec from './exec.js';
 import * as git from './git.js';
 import * as webdav from './webdav.js';
+import { deployRime } from './rime.js';
 
 const { ERR, AppError } = exec;
 const { DAV_ERR } = webdav;
@@ -20,15 +21,15 @@ const readTextSafe = paths.readTextSafe;
 const runGit = git.run;
 
 // 导出（收集）
-/** 雾凇拼音（rime-ice）遗留的补丁文件：MacKit 只维护万象，这些不再备份/恢复。 */
-const LEGACY_RIME_RE = /^(rime_ice|double_pinyin[\w-]*|melt_eng|radical_pinyin|t9)\.custom\.yaml$/;
+/** 万象主方案文件（任一存在即视为已安装）。 */
+const WANXIANG_SCHEMA_FILES = ['wanxiang.schema.yaml', 'wanxiang_pro.schema.yaml', 'wanxiang_lite.schema.yaml', 'wanxiang_pure.schema.yaml'];
 
 /** Rime 目录下需要备份的配置文件清单（*.custom.yaml 原文）。 */
 function collectRimeFiles() {
   const out = [];
   try {
     for (const name of fs.readdirSync(paths.RIME_DIR).sort()) {
-      if (!name.endsWith('.custom.yaml') || LEGACY_RIME_RE.test(name)) continue;
+      if (!name.endsWith('.custom.yaml')) continue;
       const text = readTextSafe(`${paths.RIME_DIR}/${name}`);
       if (text !== null) out.push({ name, text });
     }
@@ -113,7 +114,6 @@ async function collectData(ctx) {
   // 用户词典要跑 rime_dict_manager（子进程），放在最后收集，失败只降级不中断备份
   const userDicts = await collectUserDicts(ctx);
   return {
-    // 移除，这个文件没有任何代码读取；备份它只会让信封里多一段永远用不上的数据。
     git: gitCfg,
     github: await git.readCredential(),
     // userDicts：用户词典文本（个人词频 / 自造词）。唯一无法重建的数据，优先级最高。
@@ -146,11 +146,6 @@ function applyRimeFiles(ctx, files) {
   for (const f of files) {
     if (!f || typeof f.name !== 'string' || !/^[A-Za-z0-9_.-]+\.custom\.yaml$/.test(f.name)) {
       ctx.log('warn', `跳过非法文件名：${f && f.name}`);
-      continue;
-    }
-    // 老备份里可能带着雾凇的补丁：只留万象，别再写回 Rime 目录
-    if (LEGACY_RIME_RE.test(f.name)) {
-      ctx.log('info', `跳过雾凇遗留配置：${f.name}`);
       continue;
     }
     if (typeof f.text !== 'string') {
@@ -206,8 +201,9 @@ async function applyUserDicts(ctx, dicts) {
       }
       throw new AppError(ERR.CMD_FAILED, `用户词典 ${name} 导入失败（退出码 ${res.code}）`, paths.tailLines(res.stderr));
     }
-    // 成功 → 清理临时挪开的旧库（用户明确不要留档）
+    // 成功 → 清理临时挪开的旧库与中转 txt（用户明确不要留档）
     if (parked) { try { fs.rmSync(parkedPath, { recursive: true, force: true }); } catch { /* 占用中，重启后自清 */ } }
+    try { fs.rmSync(txtPath, { force: true }); } catch { /* 删不掉就留着，下次覆盖 */ }
     const summary = String(res.stdout || '').trim().split('\n').filter(Boolean).pop() || '';
     ctx.log('ok', `用户词典 ${name} 已导入${summary ? `（${summary}）` : ''}`);
   }
@@ -259,6 +255,10 @@ function applyPayloadSteps(getPayload) {
       id: 'rime', title: '恢复 Rime 配置',
       run: async (ctx) => {
         const { data } = validatePayload(getPayload());
+        // 换新机时方案本体还没装：配置文件写进去也是孤立的，必须提示回去装一次
+        if (!WANXIANG_SCHEMA_FILES.some((f) => paths.exists(`${paths.RIME_DIR}/${f}`))) {
+          ctx.log('warn', '本机还没有万象拼音：配置已写入，但请到「Rime 输入法」安装一次，方案才会生效');
+        }
         applyRimeFiles(ctx, data.rime && data.rime.files);
         const grams = (data.rime && Array.isArray(data.rime.grammarModels)) ? data.rime.grammarModels : [];
         const missing = grams.filter((g) => g && g.name && !paths.exists(`${paths.RIME_DIR}/${g.name}`));
@@ -282,10 +282,7 @@ function applyPayloadSteps(getPayload) {
         // 用户词典也是「必须部署才生效」的变更（Squirrel 在 reload 时才重新加载 userdb）
         const hasUserDict = data.rime && Array.isArray(data.rime.userDicts) && data.rime.userDicts.length > 0;
         if (!hasRime && !hasUserDict) { ctx.log('info', '无 Rime 配置变更，跳过部署'); return; }
-        if (!paths.exists(paths.SQUIRREL_BIN)) { ctx.log('warn', '未找到 Squirrel，请手动重新部署（菜单栏「重新部署」）'); return; }
-        const res = await exec.run(paths.SQUIRREL_BIN, ['--reload'], { timeoutMs: 60_000 });
-        if (res.code === 0) ctx.log('ok', '重新部署完成');
-        else ctx.log('warn', `重新部署命令返回码 ${res.code}，如未生效请手动重新部署`);
+        await deployRime(ctx);
       },
     },
   ];
@@ -330,7 +327,7 @@ const actions = {
           id: 'collect', title: '收集本机设置',
           run: async (ctx) => {
             payloadRef = { app: 'MacKit', version: 1, createdAt: Date.now(), data: await collectData(ctx) };
-            if (payloadRef.data.github) ctx.log('ok', '已收集本机设置（含钥匙串 GitHub 凭据，绝不写日志）');
+            if (payloadRef.data.github) ctx.log('ok', '已收集 Git 配置与 GitHub 凭据（Token 不写日志）');
             else ctx.log('warn', '未读到钥匙串 GitHub 凭据（可能未配置，或读取被拒绝 / 超时）——本次备份不含 Token');
           },
         },

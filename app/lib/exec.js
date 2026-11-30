@@ -159,7 +159,7 @@ function resolveBin(name) {
 }
 
 // 摘掉全部代理环境变量（大小写不敏感）。
-export function stripProxyEnv(env) {
+function stripProxyEnv(env) {
   for (const k of Object.keys(env)) {
     if (/^(https?_proxy|all_proxy|no_proxy)$/i.test(k)) delete env[k];
   }
@@ -169,7 +169,7 @@ export function stripProxyEnv(env) {
 function buildEnv(opts) {
   /** @type {Record<string,string>} */
   const env = {};
-  // envReplace=true：调用方给出**完整**环境 —— 不继承宿主、不注入镜像/代理。
+  // envReplace=true：调用方给出**完整**环境 —— 不继承宿主。
   const replace = opts.envReplace === true;
   if (!replace) {
     for (const [k, v] of Object.entries(process.env)) {
@@ -361,7 +361,7 @@ export function run(bin, args, opts = {}) {
 export function spawnDetached(bin, args, opts = {}) {
   const binPath = resolveBin(bin);
   const argsArr = Array.isArray(args) ? args.slice() : [];
-  // 服务进程要一个干净环境：不注入镜像，宿主代理变量在 buildEnv 里统一摘掉
+  // 服务进程要一个干净环境：宿主代理变量在 buildEnv 里统一摘掉
   const env = buildEnv({ env: opts.env });
   let out = 'ignore';
   let fd = null;

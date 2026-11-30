@@ -26,7 +26,7 @@ export default {
       head.append(
         el('div', {}, [
           el('h1', { text: '系统初始化' }),
-          el('div', { class: 'muted', text: 'Git 全局配置与 GitHub 凭据。出网由系统层（如 Shadowrocket 的 TUN）分流，本页不再改动 shell 配置或代理端口。' }),
+          el('div', { class: 'muted', text: 'Git 全局配置与 GitHub 凭据。出网由系统层（如 Shadowrocket 的 TUN）分流。' }),
         ]),
       );
       body.innerHTML = '';

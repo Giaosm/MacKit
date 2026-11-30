@@ -320,7 +320,7 @@ function attach(taskId, opts = {}) {
     // 断流兜底：一次性拉取任务终态。SSE 会无限自动重连，若不设上限，
     // 任务已不存在（404）或服务重启时，旧连接会一直重试且 attach 的 Promise 永久悬空。
     let retries = 0;
-    // 连接成功（含自动重连成功）→ 复位重试计数。否则长任务（brew 升级 / 400MB 模型下载）
+    // 连接成功（含自动重连成功）→ 复位重试计数。否则长任务（如 400MB 模型下载）
     // 期间累计的几次偶发闪断就会把上限耗光，之后即使网络已恢复也不再跟随日志。
     es.onopen = () => {
       if (settled || retries === 0) return;
@@ -667,8 +667,8 @@ function makeCtx(subs) {
   return {
     api, el, state, navigate: (h) => { location.hash = h; },
     runTask,
-    // 解绑器被主动调用时同步从视图级 subs 移出：视图/面板自己解绑（如 brew 的
-    // releasePanelSubs）后条目若仍留在 subs，会无界增长且闭包一直持有已卸载的 DOM。
+    // 解绑器被主动调用时同步从视图级 subs 移出：视图/面板自己解绑后条目若仍留在
+    // subs，会无界增长且闭包一直持有已卸载的 DOM。
     on: (ev, fn) => {
       const off = on(ev, fn);
       const u = () => { try { off(); } finally { const i = subs.indexOf(u); if (i >= 0) subs.splice(i, 1); } };

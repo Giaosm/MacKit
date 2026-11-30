@@ -287,7 +287,7 @@ async function runTask(rec) {
     task.status = 'cancelled';
     task.error = { code: exec.ERR.CANCELLED, message: '任务已取消' };
     pushLog(rec, 'warn', `任务已取消，剩余 ${task.steps.filter((s) => s.status === 'skip').length} 步跳过`);
-    pushLog(rec, 'info', '已完成的步骤不会回滚（brew upgrade / untap / 文件写入均不可回滚）');
+    pushLog(rec, 'info', '已完成的步骤不会回滚（文件写入、git 配置修改均不可回滚）');
   } else if (counts.fail > 0) {
     task.status = 'fail';
     const firstFail = task.steps.find((s) => s.status === 'fail');

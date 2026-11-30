@@ -234,7 +234,6 @@ p { margin: 0 0 var(--space-2); }
 .view-loading { color: var(--fg-muted); text-align: center; padding: var(--space-6); font-size: 13px; }
 .view-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--space-5); flex-wrap: wrap; gap: var(--space-3); }
 .view-head h1 { font-family: var(--font-display); font-weight: 600; }
-.view-head__meta { color: var(--fg-muted); font-size: 12px; }
 
 /* 卡片 / 网格 */
 .grid { display: grid; gap: var(--space-4); }
@@ -275,7 +274,6 @@ p { margin: 0 0 var(--space-2); }
 .light--warn { background: var(--warn); }
 .light--error { background: var(--err); }
 .dot-ok { color: var(--ok); }
-.dot-warn { color: var(--warn); }
 .dot-err { color: var(--err); }
 
 /* 按钮 */
@@ -429,7 +427,6 @@ label.check { display: inline-flex; align-items: center; gap: var(--space-2); cu
 .diff__add { color: var(--ok); }
 .diff__del { color: var(--err); }
 .diff__same { color: var(--fg); }
-.diff__warn { color: var(--warn); }
 
 /* Toast */
 .toast-host {

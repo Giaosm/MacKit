@@ -8,6 +8,15 @@
 
 ## 未发布
 
+### Rime 只保留万象拼音（2026-11-30）
+- 移除雾凇拼音（rime-ice）整条链路：plum 安装（`~/plum`、`rime-install`）、8 个方案表、词库上游检测、语法补丁合并/移除
+  机制（约 200 行）、`/api/rime/upstream`、前端「词库」卡片与方案下拉。
+- 新增万象拼音整包安装：官方 release zip（Base / Lite / Pure / 小鹤 / 自然码辅助码）→ 解压进 `~/Library/Rime` → 缺模型则补下 → 重新部署。
+  压缩包与解压结果只活在 `~/.mackit/cache` 临时目录里，装完即删；同名文件直接覆盖，不留备份。
+- 方案选单兜底：若 `default.custom.yaml` 用 patch 覆盖了 `schema_list`（会整段盖掉包内 default.yaml，表现为「装完一点变化都没有」），
+  同步把万象插到首位，并清掉指向不存在方案的死条目。
+- 主方案判定、状态接口、备份收集/恢复都只认万象；恢复时若本机没装万象会提示先装。
+
 ### 移除「音乐下载」模块（2026-10-09）
 - 删除 `lib/music.js`、`lib/music/`（bridge.py / sources / session / stream / env / ndjson）、`web/views/music.js`，
   并清理 12 个文件里的引用：路由与在线播放/封面/音视频缓存处理器、11 个配置键与 4 个校验助手、

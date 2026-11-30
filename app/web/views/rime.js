@@ -111,8 +111,8 @@ export default {
           ui.stat('当前皮肤', s.currentSkin || '—'),
           ui.stat('当前布局', s.currentLayout ? `${s.currentLayout} / ${s.currentOrientation || '—'}` : '—'),
         ]),
-        el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入方案（全拼 / 各类双拼）的日常切换直接在输入法里按 F4（或 Ctrl+`）打开方案选单即可，Rime 会记住你的选择。' }),
-        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到万象拼音，请先在下面「万象拼音（整包方案）」里安装。' }) : null,
+        el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入法里按 F4 或 Ctrl+~ 切换方案。' }),
+        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到万象拼音，请先在下面「万象拼音」里安装。' }) : null,
       ]), { light: allOk ? 'ok' : 'warn', extra: src });
     }
 
@@ -197,23 +197,22 @@ export default {
       const cur = (S.appearance && S.appearance.currentSchema) || null;
       const stateLine = installed
         ? el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已安装：${schemaId}${st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''}` })
-        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。装的是万象拼音整包（方案 + 词库 + lua + opencc），装完即为默认方案。' });
+        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。' });
       // 装好了但当前没在用它 —— 这一步最容易误判成「装了没效果」
       const notActive = installed && schemaId && cur && cur !== schemaId
         ? el('div', {
             class: 'warn-box', style: 'margin-top:var(--space-2)',
-            text: `文件已就位，但当前方案仍是 ${cur}：在输入法里按 F4（或 Ctrl+\`）选「万象拼音」才算真正切过去。`,
+            text: `当前方案是 ${cur}，按 F4 或 Ctrl+~ 切到「万象拼音」。`,
           })
         : null;
 
-      return ui.card('万象拼音（整包方案）', el('div', {}, [
+      return ui.card('万象拼音', el('div', {}, [
         el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
         stateLine,
         notActive,
         wanxiangUpstreamLine(),
-        el('div', { class: 'muted section', text: '官方只以 release zip 发布：下载后整包解压进 ~/Library/Rime，含方案、词库、lua 扩展与 opencc，无需另装依赖。' }),
-        el('div', { class: 'muted section', text: '方案选单：包内 default.yaml 会接管列表（万象为默认）；若你有 default.custom.yaml 且它写了 schema_list，会同步把万象插到首位——那层 patch 会整段盖掉 default.yaml，不同步就会出现「文件都在、选单里却没有」。' }),
-        el('div', { class: 'muted', text: '你的 *.custom.yaml 补丁与 *.userdb 用户词库不会被覆盖；其余同名文件覆盖前先备份到 ~/.mackit/cache/rime-wanxiang-backup/。' }),
+        el('div', { class: 'muted section', text: '下载后解压进 ~/Library/Rime，装完自动重新部署，压缩包不留。' }),
+        el('div', { class: 'muted', text: '你的 *.custom.yaml 与 *.userdb 不会被覆盖，其余同名文件直接覆盖。' }),
       ]));
     }
 
@@ -266,11 +265,10 @@ export default {
       const ok = await ui.confirmDialog({
         title: '安装万象拼音', confirmLabel: '开始安装',
         body: el('div', {}, [
-          el('p', { class: 'muted', text: `将下载「${(label || {}).label || editionId}」整包（约 25MB 起）并解压到 ~/Library/Rime，随后自动重新部署。` }),
-          el('p', { class: 'muted section', text: '方案选单：包内 default.yaml 会接管列表（万象成为默认）；若你有 default.custom.yaml 且写了 schema_list，会同步把万象插到首位，否则那层 patch 会盖掉它、装完等于没装。' }),
-          el('p', { class: 'muted section', text: '若尚未安装万象语法模型（约 400MB），会顺带下载一次——万象的整句语法依赖它；不需要可在任务里取消。' }),
-          el('p', { class: 'muted section', text: '你的 *.custom.yaml 补丁与 *.userdb 用户词库不会被覆盖；其余同名文件覆盖前备份到 ~/.mackit/cache/rime-wanxiang-backup/。' }),
-          el('p', { class: 'muted section', text: '部署完成后，在输入法里按 F4 或 Ctrl+` 选「万象拼音」才真正生效。' }),
+          el('p', { class: 'muted', text: `将下载「${(label || {}).label || editionId}」整包并解压到 ~/Library/Rime，随后重新部署。` }),
+          el('p', { class: 'muted section', text: '缺语法模型时（约 400MB）会顺带下载一次。' }),
+          el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖，其余同名文件直接覆盖。' }),
+          el('p', { class: 'muted section', text: '装完按 F4 或 Ctrl+~ 选「万象拼音」。' }),
         ]),
       });
       if (!ok) return;
@@ -299,7 +297,7 @@ export default {
       });
       const modelLine = wanxiang
         ? el('span', { class: 'muted', text: `已安装 ${wanxiang.name}（${ctx.fmtSize(wanxiang.size)}）` })
-        : el('span', { class: 'muted', text: '未安装。模型是独立共享文件，装一次即可，重装万象拼音不会删它。' });
+        : el('span', { class: 'muted', text: '未安装（约 400MB）。' });
 
       const checkBtn = el('button', {
         class: 'btn', type: 'button',
@@ -308,10 +306,10 @@ export default {
         on: { click: () => checkGrammarUpstream(true) },
       });
 
-      return ui.card('语法模型（万象）', el('div', {}, [
+      return ui.card('语法模型', el('div', {}, [
         el('div', { class: 'row' }, [modelBtn, checkBtn, modelLine]),
         grammarUpstreamLine(),
-        el('div', { class: 'muted section', text: '万象拼音的方案文件里已经写好了 grammar 配置，模型文件就位即生效，不需要额外打补丁。没装模型也能打字，只是少了整句语法增强。' }),
+        el('div', { class: 'muted section', text: '万象方案自带 grammar 配置，模型就位即生效；没装也能打字，只是少了整句语法增强。' }),
       ]));
     }
 
@@ -325,7 +323,7 @@ export default {
       });
       for (const sk of list) grid.append(skinCard(sk));
       return ui.card(`外观 · 皮肤（${list.length} 款，候选窗预览）`, el('div', {}, [
-        el('div', { class: 'muted', text: '预览按部署后的 squirrel.yaml 渲染：候选窗底色 / 输入区 / 候选文字 / 编号 / 高亮背景 / 注释，并套用圆角、字号、编号格式与横竖排。棋盘格表示半透明底色。' }),
+        el('div', { class: 'muted', text: '按 squirrel.yaml 渲染：颜色、圆角、字号、编号与横竖排。棋盘格表示半透明底色。' }),
         grid,
       ]));
     }
@@ -344,7 +342,7 @@ export default {
           applied ? ui.badge('当前使用', 'ok') : null,
         ]),
       ]);
-      if (!sk.hasColors) btn.append(el('div', { class: 'muted', style: 'font-size:11px', text: '该方案未定义此颜色（中性色兜底）' }));
+      if (!sk.hasColors) btn.append(el('div', { class: 'muted', style: 'font-size:11px', text: '未定义该颜色，用中性色' }));
       return btn;
     }
 
@@ -512,7 +510,7 @@ export default {
       const ok = await ui.confirmDialog({
         title: '确认写入 squirrel.custom.yaml', confirmLabel: '确认写入',
         body: el('div', {}, [
-          el('p', { class: 'muted', text: '将写入 Rime 目录下的 squirrel.custom.yaml。本应用不做自动备份，如需留存请先用「备份中心」备份。' }),
+          el('p', { class: 'muted', text: '写入 ~/Library/Rime/squirrel.custom.yaml；需要留底请先备份。' }),
           el('div', { class: 'muted section', text: '将写入的 patch（依据 patch_yaml 语义生成）：' }),
           ui.diffView(buildPreview(skin, layoutDef)),
         ]),

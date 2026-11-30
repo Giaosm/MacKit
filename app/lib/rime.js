@@ -341,13 +341,14 @@ function readGrammarModels() {
   }
 }
 
-// 联网执行（统一超时与逐行日志）。通道由系统层 TUN 分流决定，这里不再选路；
+// 联网执行（统一超时与逐行日志）。
 function runNet(ctx, desc, bin, args, extra = {}) {
   return exec.runLogged(ctx, desc, bin, args, { timeoutMs: NET_TIMEOUT, ...extra });
 }
 
 /** deploy_rime：存在可执行则 `Squirrel --reload`，否则提示手动重新部署。 */
-async function deployRime(ctx) {
+/** 调 Squirrel 重新部署（备份中心恢复配置后也用同一条）：没装 Squirrel 只提示，不算失败。 */
+export async function deployRime(ctx) {
   if (!paths.exists(paths.SQUIRREL_BIN)) {
     ctx.log('warn', '未找到 Squirrel 可执行文件，请手动重新部署（点击菜单栏「重新部署」）');
     return;
@@ -434,6 +435,8 @@ function grammarDownloadStep() {
 // 与上面的「万象语法模型」是两件事：这里是 amzxyz/rime-wanxiang 的完整方案包
 // （方案 + 词库 + lua + opencc）。官方只以 zip 发布，解压进 Rime 用户目录即可。
 const WANXIANG_RELEASE_API = 'https://api.github.com/repos/amzxyz/rime-wanxiang/releases/latest';
+const WANXIANG_LATEST_PAGE = 'https://github.com/amzxyz/rime-wanxiang/releases/latest';
+const WANXIANG_DOWNLOAD_BASE = 'https://github.com/amzxyz/rime-wanxiang/releases/download';
 /** 四种官方发行 + 两种双拼辅助码包（都是独立整包，只有主方案 id 不同） */
 const WANXIANG_EDITIONS = Object.freeze({
   base: { file: 'rime-wanxiang-base.zip', label: 'Base 完整标准版（全拼 + 双拼，推荐）' },
@@ -469,34 +472,48 @@ function wanxiangInstalledSchema() {
 /** tag `v18.2.1` 与 version.txt `18.2.1` 视为同一版。 */
 const normVersion = (v) => String(v == null ? '' : v).trim().replace(/^v/i, '');
 
-/** 拉取上游最新 release（tag + 资产表）。 */
+/** 拉取上游最新 release（tag + 资产表）。
+ *  先走 API；api.github.com 被挡/超时时退到 releases/latest 的 302 跳转取 tag（不吃限流，只少 size/时间）。 */
 async function fetchWanxiangRelease() {
   const res = await exec.run('curl',
     ['-fsSL', '--max-time', '30', '-H', 'Accept: application/vnd.github+json', WANXIANG_RELEASE_API],
     { timeoutMs: 45_000 });
-  if (res.code !== 0) {
-    throw new AppError(ERR.NET_UNREACHABLE, '拉取万象拼音发布信息失败', String(res.stderr || '').trim().slice(-300));
+  if (res.code === 0) {
+    let data = null;
+    try { data = JSON.parse(res.stdout); } catch { data = null; }
+    const tag = String((data && data.tag_name) || '');
+    if (tag) {
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      return {
+        tag,
+        publishedAt: data.published_at || null,
+        assetOf: (file) => assets.find((a) => a && a.name === file) || null,
+      };
+    }
   }
-  let data = null;
-  try { data = JSON.parse(res.stdout); } catch { throw new AppError(ERR.PARSE_FAILED, '万象拼音发布信息解析失败'); }
-  const tag = String(data.tag_name || '');
-  if (!tag) throw new AppError(ERR.PARSE_FAILED, '万象拼音发布信息缺少版本号');
-  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const head = await exec.run('curl',
+    ['-fsSI', '--max-time', '30', WANXIANG_LATEST_PAGE],
+    { timeoutMs: 45_000 });
+  const m = head.code === 0 ? /location:\s*\S*\/tag\/([^\s\r]+)/i.exec(head.stdout) : null;
+  if (!m) {
+    throw new AppError(ERR.NET_UNREACHABLE, '拉取万象拼音发布信息失败',
+      String((head.stderr || res.stderr || '')).trim().slice(-300));
+  }
+  const tag = m[1].trim();
   return {
     tag,
-    publishedAt: data.published_at || null,
-    assetOf: (file) => assets.find((a) => a && a.name === file) || null,
+    publishedAt: null,
+    assetOf: (file) => ({ name: file, size: null, browser_download_url: `${WANXIANG_DOWNLOAD_BASE}/${tag}/${file}` }),
   };
 }
 
-/** 把解压出来的整包搬进 Rime 目录：根目录用户配置一律保留，其余同名文件先备份再覆盖。
+/** 把解压出来的整包搬进 Rime 目录：用户补丁 / 用户词库 / 已有模型保留，其余同名文件直接覆盖（不留旧副本）。
  *  包内 custom/ 是官方示例补丁（含双拼 / 辅助码的 speller/algebra），只在根目录还没有同名补丁时铺上去。 */
 function copyWanxiangTree(ctx, srcDir) {
-  const backupDir = path.join(paths.CACHE_DIR, 'rime-wanxiang-backup', String(Date.now()));
   const templates = [];
   let copied = 0;
   let kept = 0;
-  let backedUp = 0;
+  let replaced = 0;
 
   const walk = (rel) => {
     const dir = rel ? path.join(srcDir, rel) : srcDir;
@@ -514,12 +531,7 @@ function copyWanxiangTree(ctx, srcDir) {
       }
       const dest = path.join(paths.RIME_DIR, r);
       if (!r.includes('/') && WANXIANG_KEEP_RE.test(r) && paths.exists(dest)) { kept += 1; continue; }
-      if (paths.exists(dest)) {
-        const bak = path.join(backupDir, r);
-        fs.mkdirSync(path.dirname(bak), { recursive: true });
-        fs.copyFileSync(dest, bak);
-        backedUp += 1;
-      }
+      if (paths.exists(dest)) replaced += 1;
       fs.copyFileSync(src, dest);
       copied += 1;
     }
@@ -532,8 +544,8 @@ function copyWanxiangTree(ctx, srcDir) {
     fs.copyFileSync(path.join(srcDir, 'custom', f), dest);
     copied += 1;
   }
-  ctx.log('info', `落盘 ${copied} 个文件，保留 ${kept} 个已有配置`);
-  return { copied, kept, backedUp, backupDir: backedUp > 0 ? backupDir : null };
+  ctx.log('info', `写入 ${copied} 个文件（覆盖 ${replaced} 个旧文件），保留 ${kept} 个用户配置`);
+  return { copied, kept, replaced };
 }
 
 /** 把一条方案插进 YAML 文本的 `schema_list:` 里。
@@ -571,17 +583,6 @@ function insertSchemaIntoList(text, schema, atEnd) {
   return lines.join('\n');
 }
 
-/** 改写前先留底（与整包覆盖同一个备份根目录），返回备份路径。 */
-function backupRimeFile(name) {
-  const src = wanxiangPath(name);
-  const text = readTextSafe(src);
-  if (text === null) return null;
-  const dest = path.join(paths.CACHE_DIR, 'rime-wanxiang-backup', String(Date.now()), name);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.copyFileSync(src, dest);
-  return dest;
-}
-
 /** 删掉 schema_list 里指向已不存在文件的条目（换发行版、或以前装过别的方案都会留下这类死条目）。 */
 function pruneStaleSchemaLines(text) {
   return String(text).split('\n').filter((line) => {
@@ -603,16 +604,13 @@ function ensureWanxiangVisible(ctx) {
   if (customRaw === null) return;
   const pruned = pruneStaleSchemaLines(customRaw);
   if (pruned !== customRaw) {
-    backupRimeFile('default.custom.yaml');
     paths.writeText(custom, pruned);
     ctx.log('ok', '已清掉 default.custom.yaml 里指向不存在方案的死条目');
   }
   const next = insertSchemaIntoList(pruned, wan, false); // 置顶 = 默认方案
   if (next !== null) {
-    const bak = backupRimeFile('default.custom.yaml');
     paths.writeText(custom, next);
     ctx.log('ok', `default.custom.yaml 的 schema_list 已补上 ${wan}`);
-    ctx.log('info', `  它原本会盖掉 default.yaml 的方案列表，不改这里万象根本不会出现在选单里${bak ? `（原件备份：${bak}）` : ''}`);
   }
 }
 
@@ -634,6 +632,14 @@ const actions = {
           run: async (ctx) => {
             fs.mkdirSync(paths.RIME_DIR, { recursive: true });
             fs.mkdirSync(paths.CACHE_DIR, { recursive: true });
+            // 清掉以前中断留下的临时目录（只认自己建的 wanxiang-<数字>，别的不碰）
+            try {
+              for (const name of fs.readdirSync(paths.CACHE_DIR)) {
+                if (/^wanxiang-\d+$/.test(name)) {
+                  fs.rmSync(path.join(paths.CACHE_DIR, name), { recursive: true, force: true });
+                }
+              }
+            } catch { /* cache 目录刚建，读不到就算了 */ }
             ctx.log('info', `Rime 目录：${paths.RIME_DIR}`);
             ctx.log('info', `发行版：${edition.label}`);
           },
@@ -647,22 +653,24 @@ const actions = {
               throw new AppError(ERR.NOT_FOUND, `上游 ${rel.tag} 没有 ${edition.file}`,
                 '可稍后重试，或到 GitHub Releases 手动下载');
             }
-            ctx.log('info', `上游版本 ${rel.tag}（${asset.size} 字节）`);
-            // 临时目录放在 ~/.mackit/cache（0700，且不进 Rime 目录，避免部署时被当成配置）
+            ctx.log('info', `上游版本 ${rel.tag}${asset.size ? `（${asset.size} 字节）` : ''}`);
+            // 压缩包与解压结果都只活在临时目录里，装完立即删除，不留副本
             const dir = path.join(paths.CACHE_DIR, `wanxiang-${Date.now()}`);
             const zip = path.join(dir, edition.file);
             const pkg = path.join(dir, 'pkg');
             try {
+              fs.rmSync(dir, { recursive: true, force: true }); // 上次中断可能留下同名目录
               fs.mkdirSync(dir, { recursive: true });
               await runNet(ctx, '下载万象拼音', 'curl',
                 ['-fsSL', '--retry', '2', '--max-time', '1700', '-o', zip, asset.browser_download_url]);
               await exec.runLogged(ctx, '解压发行包', 'unzip', ['-q', '-o', zip, '-d', pkg]);
               const r = copyWanxiangTree(ctx, pkg);
-              if (r.backedUp > 0) ctx.log('info', `${r.backedUp} 个同名文件已备份到 ${r.backupDir}`);
+              if (r.replaced > 0) ctx.log('info', `${r.replaced} 个旧文件已直接覆盖（不留备份）`);
               const schema = wanxiangInstalledSchema();
               if (schema) ctx.log('ok', `主方案已就位：${schema}（${WANXIANG_SCHEMA_NAMES[schema] || schema}）`);
             } finally {
               fs.rmSync(dir, { recursive: true, force: true });
+              ctx.log('info', '压缩包与解压残留已清理');
             }
           },
         },
@@ -672,7 +680,7 @@ const actions = {
           run: async (ctx) => {
             ensureWanxiangVisible(ctx);
             if (wanxiangInstalledSchema()) {
-              ctx.log('info', '部署完成后在输入法里按 F4 或 Ctrl+` 选「万象拼音」即可开始使用');
+              ctx.log('info', '按 F4 或 Ctrl+~ 选「万象拼音」');
             }
           },
         },
@@ -763,7 +771,7 @@ async function queryGrammarUpstream() {
   };
 }
 
-export function statusSnapshot() {
+function statusSnapshot() {
   const dirExists = paths.exists(paths.RIME_DIR);
   // 主方案就是万象：方案文件在不在
   const wanxiangSchema = wanxiangInstalledSchema();

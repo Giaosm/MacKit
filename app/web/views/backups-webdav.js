@@ -144,7 +144,7 @@ function openRecordsModal(ctx) {
       title: '从 WebDAV 恢复备份',
       confirmLabel: '确认恢复',
       body: el('div', {}, [
-        el('p', { class: 'muted', text: `将从远程下载「${it.name}」并覆盖本机配置：MacKit 设置、代理端口/镜像、Git 全局配置、GitHub 凭据（钥匙串）、Rime 自定义配置与用户词典（个人词频 / 自造词），完成后自动重新部署输入法。` }),
+        el('p', { class: 'muted', text: `将从远程下载「${it.name}」并恢复：Git 全局配置、GitHub 凭据（钥匙串）、Rime 配置与用户词典，完成后自动重新部署输入法。` }),
         el('div', { class: 'err-box section', text: '⚠ 将覆盖本机配置与输入法用户词典（个人词频 / 自造词会被备份内容替换），且不可撤销。' }),
       ]),
     });
