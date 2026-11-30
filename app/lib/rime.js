@@ -318,11 +318,11 @@ function parseFirstSchema(text) {
   return m ? m[1] : null;
 }
 
-/** 当前生效的输入方案：build/default.yaml 优先 → default.custom.yaml → 回退 wanxiang。 */
+/** 当前生效的输入方案：build/default.yaml 优先 → default.custom.yaml；都读不到 → null（两套发行版下不能瞎猜）。 */
 function readCurrentSchema() {
   return parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
       || parseFirstSchema(readTextSafe(paths.RIME_DEFAULT_CUSTOM))
-      || 'wanxiang';
+      || null;
 }
 
 // 扫描 Rime 目录下已安装的语法模型（*.gram），按文件名排序。
@@ -483,11 +483,11 @@ const WANXIANG_LATEST_PAGE = 'https://github.com/amzxyz/rime-wanxiang/releases/l
 const WANXIANG_DOWNLOAD_BASE = 'https://github.com/amzxyz/rime-wanxiang/releases/download';
 /** 四种官方发行 + 两种双拼辅助码包（都是独立整包，只有主方案 id 不同） */
 const WANXIANG_EDITIONS = Object.freeze({
-  base: { file: 'rime-wanxiang-base.zip', label: 'Base 完整标准版（全拼 + 双拼，推荐）' },
-  lite: { file: 'rime-wanxiang-lite.zip', label: 'Lite 轻量版（裁掉重型 Lua 功能）' },
-  pure: { file: 'rime-wanxiang-pure.zip', label: 'Pure 兼容版（不含 Lua，老系统用）' },
-  flypy: { file: 'rime-wanxiang-flypy-fuzhu.zip', label: 'Pro 小鹤双拼 + 辅助码' },
-  zrm: { file: 'rime-wanxiang-zrm-fuzhu.zip', label: 'Pro 自然码双拼 + 辅助码' },
+  base: { file: 'rime-wanxiang-base.zip', label: 'Base 完整标准版（全拼 + 双拼，推荐）', schema: 'wanxiang' },
+  lite: { file: 'rime-wanxiang-lite.zip', label: 'Lite 轻量版（裁掉重型 Lua 功能）', schema: 'wanxiang_lite' },
+  pure: { file: 'rime-wanxiang-pure.zip', label: 'Pure 兼容版（不含 Lua，老系统用）', schema: 'wanxiang_pure' },
+  flypy: { file: 'rime-wanxiang-flypy-fuzhu.zip', label: 'Pro 小鹤双拼 + 辅助码', schema: 'wanxiang_pro' },
+  zrm: { file: 'rime-wanxiang-zrm-fuzhu.zip', label: 'Pro 自然码双拼 + 辅助码', schema: 'wanxiang_pro' },
 });
 /** 主方案只可能是这几个之一；其余 wanxiang_*（reverse / english / abbrev / mixedcode / phrase）是依赖方案 */
 const WANXIANG_SCHEMA_IDS = Object.freeze(['wanxiang', 'wanxiang_pro', 'wanxiang_lite', 'wanxiang_pure']);
@@ -497,20 +497,27 @@ const WANXIANG_SCHEMA_NAMES = Object.freeze({
   wanxiang_lite: '万象拼音（Lite）',
   wanxiang_pure: '万象拼音（Pure）',
 });
-/** 安装时绝不覆盖的根级文件：用户补丁、用户词库、已有语法模型、Rime 安装信息 */
-const WANXIANG_KEEP_RE = /^(?:user|installation)\.yaml$|\.custom\.yaml$|\.userdb$|\.gram$/;
+/** 安装时绝不覆盖的根级文件：用户补丁、用户词库、已有语法模型、Rime 安装信息。
+ *  两个发行版共用同一套规则 —— 切换发行版时对方的方案文件不在保护范围内，会被同名覆盖。 */
+const DIST_KEEP_RE = /^(?:user|installation)\.yaml$|\.custom\.yaml$|\.userdb$|\.gram$/;
 
-const wanxiangPath = (name) => path.join(paths.RIME_DIR, name);
+/** Rime 用户目录下的文件（两个发行版共用同一个目录） */
+const rimePath = (name) => path.join(paths.RIME_DIR, name);
 
 /** 本地版本（包内 version.txt，形如 `18.2.1`）。 */
 function wanxiangVersion() {
-  const t = readTextSafe(wanxiangPath('version.txt'));
+  const t = readTextSafe(rimePath('version.txt'));
   return t ? (t.trim() || null) : null;
 }
 
-/** 已安装的万象主方案 id（未安装 → null；只认主方案，不算依赖方案）。 */
+/** 已安装的万象主方案 id（未安装 → null；只认主方案，不算依赖方案）。
+ *  换过发行版后旧主方案文件还留在盘上，所以优先取「当前生效」的那个，别报成上一个。 */
 function wanxiangInstalledSchema() {
-  return WANXIANG_SCHEMA_IDS.find((s) => paths.exists(wanxiangPath(s + '.schema.yaml'))) || null;
+  const installed = WANXIANG_SCHEMA_IDS.filter((s) => paths.exists(rimePath(s + '.schema.yaml')));
+  if (installed.length === 0) return null;
+  const cur = readCurrentSchema();
+  if (cur && WANXIANG_SCHEMA_IDS.includes(cur)) return cur;
+  return installed[0];
 }
 
 /** tag `v18.2.1` 与 version.txt `18.2.1` 视为同一版。 */
@@ -552,17 +559,20 @@ async function fetchWanxiangRelease() {
 }
 
 /** 把解压出来的整包搬进 Rime 目录：用户补丁 / 用户词库 / 已有模型保留，其余同名文件直接覆盖（不留旧副本）。
- *  包内 custom/ 是官方示例补丁（含双拼 / 辅助码的 speller/algebra），只在根目录还没有同名补丁时铺上去。 */
-function copyWanxiangTree(ctx, srcDir) {
+ *  包内 custom/ 是官方示例补丁（含双拼 / 辅助码的 speller/algebra），只在根目录还没有同名补丁时铺上去。
+ *  两个发行版都走这里：它们铺的是同一个 ~/Library/Rime，所以另一个发行版的方案 / 词库会留在原地。 */
+function copyDistTree(ctx, srcDir, label, opts = {}) {
   const templates = [];
   let copied = 0;
   let kept = 0;
   let replaced = 0;
+  const skip = typeof opts.skip === 'function' ? opts.skip : () => false;
 
   const walk = (rel) => {
     const dir = rel ? path.join(srcDir, rel) : srcDir;
     for (const name of fs.readdirSync(dir)) {
       const r = rel ? `${rel}/${name}` : name;
+      if (skip(r)) continue;   // 目录整棵跳过，文件跳过单个
       const src = path.join(srcDir, r);
       if (fs.statSync(src).isDirectory()) {
         if (r === 'custom') { // 只取其中根级补丁，图片等不落盘
@@ -574,7 +584,7 @@ function copyWanxiangTree(ctx, srcDir) {
         continue;
       }
       const dest = path.join(paths.RIME_DIR, r);
-      if (!r.includes('/') && WANXIANG_KEEP_RE.test(r) && paths.exists(dest)) { kept += 1; continue; }
+      if (!r.includes('/') && DIST_KEEP_RE.test(r) && paths.exists(dest)) { kept += 1; continue; }
       if (paths.exists(dest)) replaced += 1;
       fs.copyFileSync(src, dest);
       copied += 1;
@@ -583,12 +593,12 @@ function copyWanxiangTree(ctx, srcDir) {
   walk('');
 
   for (const f of templates) {
-    const dest = wanxiangPath(f);
+    const dest = rimePath(f);
     if (paths.exists(dest)) { kept += 1; continue; }
     fs.copyFileSync(path.join(srcDir, 'custom', f), dest);
     copied += 1;
   }
-  ctx.log('info', `写入 ${copied} 个文件（覆盖 ${replaced} 个旧文件），保留 ${kept} 个用户配置`);
+  ctx.log('info', `${label}：写入 ${copied} 个文件（覆盖 ${replaced} 个旧文件），保留 ${kept} 个用户配置`);
   return { copied, kept, replaced };
 }
 
@@ -632,30 +642,111 @@ function pruneStaleSchemaLines(text) {
   return String(text).split('\n').filter((line) => {
     const m = /^\s*-\s*schema:\s*["']?([\w-]+)["']?\s*(?:#.*)?$/.exec(line);
     if (!m) return true;
-    return paths.exists(wanxiangPath(m[1] + '.schema.yaml'));
+    return paths.exists(rimePath(m[1] + '.schema.yaml'));
   }).join('\n');
 }
 
-/** 让万象在方案选单里真的可见。
+/** 让指定方案在方案选单里真的可见（万象 / 雾凇共用）。
  *  坑：若用户有 default.custom.yaml 且它 patch 了 schema_list，会把 default.yaml 整段盖掉
- *  —— 那样万象既不进选单、也不会被编译，表现就是「装完一点变化都没有」。 */
-function ensureWanxiangVisible(ctx) {
-  const wan = wanxiangInstalledSchema();
-  if (!wan) return;
+ *  —— 那样方案既不进选单、也不会被编译，表现就是「装完一点变化都没有」。
+ *  只置顶、不删别的条目：另一套发行版已经装过的话，它的方案要留在选单里供 F4 切换。 */
+function ensureSchemaVisible(ctx, schema, label) {
+  if (!schema || !paths.exists(rimePath(schema + '.schema.yaml'))) return;
 
-  const custom = wanxiangPath('default.custom.yaml');
+  const custom = rimePath('default.custom.yaml');
   const customRaw = readTextSafe(custom);
-  if (customRaw === null) return;
+  if (customRaw === null) return;   // 没有 default.custom.yaml：包内 default.yaml 已是全量列表
   const pruned = pruneStaleSchemaLines(customRaw);
   if (pruned !== customRaw) {
     paths.writeText(custom, pruned);
     ctx.log('ok', '已清掉 default.custom.yaml 里指向不存在方案的死条目');
   }
-  const next = insertSchemaIntoList(pruned, wan, false); // 置顶 = 默认方案
+  const next = insertSchemaIntoList(pruned, schema, false); // 置顶 = 默认方案
   if (next !== null) {
     paths.writeText(custom, next);
-    ctx.log('ok', `default.custom.yaml 的 schema_list 已补上 ${wan}`);
+    ctx.log('ok', `default.custom.yaml 的 schema_list 已把 ${label || schema} 置顶`);
   }
+}
+
+// —— 雾凇拼音（iDvel/rime-ice，直接跟 main）——
+// 官方正式 release 长期不发版（停在半年前），nightly 又是不在列表里的隐藏 tag：
+// 两者都不能当稳定来源。所以直接拉 main 分支快照，与仓库完全同步、不依赖任何 release 资产。
+// 和万象铺的是同一个 ~/Library/Rime：两套可以同时留在盘上，方案选单里各占一条，
+// 装谁就把谁置顶；切回去要重新装一次（同名文件会被对方覆盖）。
+const RICE_GIT_URL = 'https://github.com/iDvel/rime-ice';
+const RICE_ZIP_URL = 'https://codeload.github.com/iDvel/rime-ice/zip/refs/heads/main';
+const RICE_DICT_FILE = 'rime_ice.dict.yaml';
+/** main 快照里这些不是 Rime 配置（release 包本来就不含），别铺进用户目录。
+ *  目录要连自己一起匹配（`^\.github` 而非 `^\.github\/`），否则会留下一个空目录。 */
+const RICE_SKIP_RE = /^(?:\.github|others|build)(?:\/|$)|^(?:\.gitignore|AGENTS\.md|README\.md|LICENSE)$/;
+/** 安装基线：记下装的时候上游 main 是哪个提交，之后靠它判断有没有新提交 */
+const RICE_BASELINE = path.join(paths.CACHE_DIR, 'rime-ice-install.json');
+/** 可选主方案；melt_eng / radical_pinyin / t9 是依赖方案，不进选单 */
+const RICE_SCHEMA_NAMES = Object.freeze({
+  rime_ice: '雾凇拼音（全拼，推荐）',
+  double_pinyin: '雾凇 · 自然码双拼',
+  double_pinyin_flypy: '雾凇 · 小鹤双拼',
+  double_pinyin_mspy: '雾凇 · 微软双拼',
+  double_pinyin_sogou: '雾凇 · 搜狗双拼',
+  double_pinyin_abc: '雾凇 · 智能ABC 双拼',
+  double_pinyin_jiajia: '雾凇 · 拼音加加双拼',
+  double_pinyin_ziguang: '雾凇 · 紫光双拼',
+});
+const RICE_SCHEMA_IDS = Object.freeze(Object.keys(RICE_SCHEMA_NAMES));
+
+/** 已安装的雾凇主方案 id（都没装 → null）。
+ *  main 快照里 8 个方案文件全都在，所以不能拿「第一个存在的文件」当主方案：
+ *  先看当前生效方案，若不是雾凇的再退回全拼。 */
+function riceInstalledSchema() {
+  const installed = RICE_SCHEMA_IDS.filter((s) => paths.exists(rimePath(s + '.schema.yaml')));
+  if (installed.length === 0) return null;
+  const cur = readCurrentSchema();
+  if (cur && RICE_SCHEMA_IDS.includes(cur)) return cur;
+  return installed.includes('rime_ice') ? 'rime_ice' : installed[0];
+}
+
+/** 本地版本：rime_ice.dict.yaml 的 `version: "2026-01-26"`，就是上游给整包打的日期。 */
+function riceVersion() {
+  const text = readTextSafe(rimePath(RICE_DICT_FILE));
+  const m = text ? /^version:\s*["']?([\d.\-]+)["']?/m.exec(text) : null;
+  return m ? m[1] : null;
+}
+
+/** 上游 main 当前的提交 SHA（`ls-remote`，几 KB；不用下包也不用查 API，不吃限流）。 */
+async function fetchRiceHead() {
+  const res = await exec.run('git', ['ls-remote', RICE_GIT_URL, 'HEAD'], { timeoutMs: 45_000 });
+  const sha = res.code === 0 ? String(res.stdout || '').trim().split(/\s+/)[0] : '';
+  if (!/^[0-9a-f]{40}$/.test(sha)) {
+    throw new AppError(ERR.NET_UNREACHABLE, '查询雾凇上游版本失败', String(res.stderr || '').trim().slice(-300));
+  }
+  return sha;
+}
+
+function readRiceBaseline() {
+  try {
+    const data = JSON.parse(fs.readFileSync(RICE_BASELINE, 'utf8'));
+    return data && typeof data.sha === 'string' ? data : null;
+  } catch { return null; }
+}
+
+/** 装完立刻记基线；写不进去只影响「能否判断更新」，不能让它把安装判失败。 */
+function writeRiceBaseline(ctx, sha) {
+  try {
+    fs.mkdirSync(paths.CACHE_DIR, { recursive: true });
+    fs.writeFileSync(RICE_BASELINE, `${JSON.stringify({ sha, at: Date.now() }, null, 2)}\n`, { mode: 0o600 });
+  } catch (err) {
+    ctx.log('warn', `写入安装基线失败（不影响使用，但之后无法判断上游是否有更新）：${err && err.message}`);
+  }
+}
+
+/** codeload 的 zip 会多包一层 `<repo>-<branch>/`，解压后拆掉它。 */
+function peelSingleTopDir(dir) {
+  const names = fs.readdirSync(dir).filter((n) => n !== '__MACOSX');
+  if (names.length === 1) {
+    const only = path.join(dir, names[0]);
+    if (fs.statSync(only).isDirectory()) return only;
+  }
+  return dir;
 }
 
 const DEPLOY_STEP = { id: 'deploy', title: '重新部署', run: async (ctx) => { await deployRime(ctx); } };
@@ -709,10 +800,14 @@ const actions = {
               await runNet(ctx, '下载万象拼音', 'curl',
                 ['-fsSL', '--retry', '2', '--max-time', '1700', '-o', zip, asset.browser_download_url]);
               await exec.runLogged(ctx, '解压发行包', 'unzip', ['-q', '-o', zip, '-d', pkg]);
-              const r = copyWanxiangTree(ctx, pkg);
+              const r = copyDistTree(ctx, pkg, '万象拼音');
               if (r.replaced > 0) ctx.log('info', `${r.replaced} 个旧文件已直接覆盖（不留备份）`);
-              const schema = wanxiangInstalledSchema();
-              if (schema) ctx.log('ok', `主方案已就位：${schema}（${WANXIANG_SCHEMA_NAMES[schema] || schema}）`);
+              // 只认本次发行的主方案：盘上可能还留着上次装的旧主方案文件
+              if (!paths.exists(rimePath(edition.schema + '.schema.yaml'))) {
+                throw new AppError(ERR.NOT_FOUND, `压缩包里没找到主方案 ${edition.schema}`,
+                  '上游可能改了包结构，请到 GitHub 手动下载');
+              }
+              ctx.log('ok', `主方案已就位：${edition.schema}（${WANXIANG_SCHEMA_NAMES[edition.schema]}）`);
             } finally {
               fs.rmSync(dir, { recursive: true, force: true });
               ctx.log('info', '压缩包与解压残留已清理');
@@ -723,14 +818,94 @@ const actions = {
         {
           id: 'schemalist', title: '修正方案选单',
           run: async (ctx) => {
-            ensureWanxiangVisible(ctx);
-            if (wanxiangInstalledSchema()) {
-              ctx.log('info', '按 F4 或 Ctrl+~ 选「万象拼音」');
+            const schema = paths.exists(rimePath(edition.schema + '.schema.yaml'))
+              ? edition.schema : wanxiangInstalledSchema();
+            ensureSchemaVisible(ctx, schema, '万象拼音');
+            if (schema) {
+              ctx.log('info', `按 F4 或 Ctrl+~ 选「${WANXIANG_SCHEMA_NAMES[schema] || '万象拼音'}」`);
+              if (riceInstalledSchema()) ctx.log('info', '雾凇拼音仍在方案选单里，随时可按 F4 切过去');
             }
           },
         },
         // 包内不带语法模型：缺了就顺手补上（与「安装万象模型」同一个下载源）
         ...(paths.exists(grammarModelPath()) ? [] : [grammarDownloadStep()]),
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
+  /** 安装 / 更新雾凇拼音：拉 main 分支快照 zip → 解压 → 铺进 Rime 目录 → 记基线 → 置顶方案 → 重新部署。
+   *  与万象共用 ~/Library/Rime，装完两套方案都在选单里，切换靠 F4，不删对方文件。 */
+  install_rice: {
+    title: '安装/更新雾凇拼音',
+    destructive: true,
+    steps: (params) => {
+      const wanted = String(params.schema == null ? '' : params.schema).trim();
+      const schema = RICE_SCHEMA_IDS.includes(wanted) ? wanted : 'rime_ice';
+      const label = RICE_SCHEMA_NAMES[schema];
+      return [
+        {
+          id: 'check', title: '检查运行环境',
+          run: async (ctx) => {
+            requireSquirrel(ctx);
+            fs.mkdirSync(paths.RIME_DIR, { recursive: true });
+            fs.mkdirSync(paths.CACHE_DIR, { recursive: true });
+            // 只清自己建的临时目录（rime-ice-<数字>），别的不碰
+            try {
+              for (const name of fs.readdirSync(paths.CACHE_DIR)) {
+                if (/^rime-ice-\d+$/.test(name)) {
+                  fs.rmSync(path.join(paths.CACHE_DIR, name), { recursive: true, force: true });
+                }
+              }
+            } catch { /* cache 目录刚建，读不到就算了 */ }
+            ctx.log('info', `Rime 目录：${paths.RIME_DIR}`);
+            ctx.log('info', `发行版：${label}`);
+          },
+        },
+        {
+          id: 'install', title: '下载并安装 main 分支快照', timeoutMs: NET_TIMEOUT,
+          run: async (ctx) => {
+            const dir = path.join(paths.CACHE_DIR, `rime-ice-${Date.now()}`);
+            const zip = path.join(dir, 'rime-ice-main.zip');
+            const pkg = path.join(dir, 'pkg');
+            // 基线要在下载前取：内容对应的是「下载那一刻的 HEAD」，
+            // 万一期间上游又提交，宁可之后多提示一次更新，也不要漏报。
+            const sha = await fetchRiceHead();
+            ctx.log('info', `上游 main：${sha.slice(0, 7)}`);
+            try {
+              fs.rmSync(dir, { recursive: true, force: true });
+              fs.mkdirSync(dir, { recursive: true });
+              await runNet(ctx, '下载雾凇拼音（main 快照）', 'curl',
+                ['-fsSL', '--retry', '2', '--max-time', '1700', '-o', zip, RICE_ZIP_URL]);
+              // others/ 里有 emoji 等非 ASCII 文件名，unzip 解它必报「probably truncated」并以非 0 退出；
+              // 那些方案本来也不装，直接在解压阶段排除（下面的 skip 是双保险）。
+              await exec.runLogged(ctx, '解压发行包', 'unzip',
+                ['-q', '-o', zip, '-d', pkg, '-x', '*/others/*']);
+              const root = peelSingleTopDir(pkg);   // codeload 多包一层 rime-ice-main/
+              const r = copyDistTree(ctx, root, '雾凇拼音', { skip: (rel) => RICE_SKIP_RE.test(rel) });
+              if (r.replaced > 0) ctx.log('info', `${r.replaced} 个旧文件已直接覆盖（不留备份）`);
+              // 只认用户选的主方案（main 里 8 个方案文件全都在，按「第一个存在」判断会报成全拼）
+              if (!paths.exists(rimePath(schema + '.schema.yaml'))) {
+                throw new AppError(ERR.NOT_FOUND, `快照里没找到主方案 ${schema}`,
+                  '上游可能改了仓库结构，请到 GitHub 手动下载');
+              }
+              ctx.log('ok', `主方案已就位：${schema}（${RICE_SCHEMA_NAMES[schema]}）`);
+              writeRiceBaseline(ctx, sha);
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+              ctx.log('info', '压缩包与解压残留已清理');
+            }
+          },
+        },
+        {
+          id: 'schemalist', title: '修正方案选单',
+          run: async (ctx) => {
+            ensureSchemaVisible(ctx, schema, '雾凇拼音');
+            if (paths.exists(rimePath(schema + '.schema.yaml'))) {
+              ctx.log('info', `按 F4 或 Ctrl+~ 选「${RICE_SCHEMA_NAMES[schema] || schema}」`);
+            }
+          },
+        },
         DEPLOY_STEP,
       ];
     },
@@ -821,10 +996,12 @@ async function queryGrammarUpstream() {
 
 function statusSnapshot() {
   const dirExists = paths.exists(paths.RIME_DIR);
-  // 主方案就是万象：方案文件在不在
+  // 两个发行版任一在位就算有主方案（用户可以随时切，不强绑万象）
   const wanxiangSchema = wanxiangInstalledSchema();
-  const mainSchemaExists = !!wanxiangSchema;
+  const riceSchema = riceInstalledSchema();
+  const mainSchemaExists = !!wanxiangSchema || !!riceSchema;
   const wanxiangVer = wanxiangVersion();
+  const riceVer = riceVersion();
   const squirrelDeployable = squirrelInstalled();
   const squirrelLua = squirrelLuaState();
   const squirrelVer = squirrelVersion();
@@ -841,6 +1018,8 @@ function statusSnapshot() {
     mainSchemaExists,
     wanxiangSchema,
     wanxiangVersion: wanxiangVer,
+    riceSchema,
+    riceVersion: riceVer,
     squirrelDeployable,
     squirrelPath: paths.SQUIRREL_BIN,
     currentSkin: appearance.skin,
@@ -859,6 +1038,8 @@ async function queryAppearance() {
     grammarModels: readGrammarModels(),
     // 万象拼音可选的发行版（静态表，不需要联网）
     wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({ id, label: e.label })),
+    // 雾凇拼音可选的主方案
+    riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({ id, label })),
   };
 }
 
@@ -890,6 +1071,36 @@ async function queryWanxiang() {
   };
 }
 
+// GET /api/rime/rice → 雾凇拼音安装状态 + 上游最新词库版本。
+async function queryRice() {
+  const schema = riceInstalledSchema();
+  const localVersion = riceVersion();
+  const baseline = readRiceBaseline();
+  let latest = null;          // 上游 main 当前 HEAD
+  let remoteError = null;
+  try {
+    const sha = await fetchRiceHead();
+    latest = { sha, short: sha.slice(0, 7) };
+  } catch (err) {
+    remoteError = err && err.message ? err.message : String(err);
+  }
+  // 判据只有一条：基线里的提交 == 上游 HEAD？缺基线（或上游查不到）→ null，界面必须说「判断不了」。
+  const upToDate = (baseline && latest) ? baseline.sha === latest.sha : null;
+  return {
+    installed: !!schema,
+    schema,
+    schemaName: schema ? (RICE_SCHEMA_NAMES[schema] || schema) : null,
+    localVersion,
+    source: 'main',
+    latest,
+    baseline: baseline ? { sha: baseline.sha, short: baseline.sha.slice(0, 7), at: baseline.at || null } : null,
+    upToDate,
+    remoteError,
+    schemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({ id, label })),
+    checkedAt: Date.now(),
+  };
+}
+
 export default {
   id: 'rime',
   actions,
@@ -899,5 +1110,6 @@ export default {
     appearance: queryAppearance,
     grammarUpstream: queryGrammarUpstream,
     wanxiang: queryWanxiang,
+    rice: queryRice,
   },
 };

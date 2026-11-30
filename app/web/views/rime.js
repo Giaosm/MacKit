@@ -14,6 +14,7 @@ const CARD_SELECTED = ' border-color:var(--accent); box-shadow:0 0 0 2px color-m
 // 上游结论的 5 分钟缓存（跨 mount 复用）。
 let grammarUpstreamCache = { at: 0, value: null };
 let wanxiangCache = { at: 0, value: null };
+let riceCache = { at: 0, value: null };
 const UPSTREAM_TTL_MS = 5 * 60_000;
 const cacheFresh = (c) => !!(c.value && Date.now() - c.at < UPSTREAM_TTL_MS);
 
@@ -36,6 +37,9 @@ export default {
       wanxiang: cacheFresh(wanxiangCache) ? wanxiangCache.value : null,
       checkingWanxiang: false,
       wanxiangEdition: 'base',
+      rice: cacheFresh(riceCache) ? riceCache.value : null,
+      checkingRice: false,
+      riceScheme: 'rime_ice',
     };
     /** 上游是否明确「有新版」：只有这种情况才允许点更新（与 LibreTV 一致）。 */
     const hasNew = (u) => !!(u && !u.remoteError && u.upToDate === false);
@@ -69,6 +73,7 @@ export default {
         // 不 await、不阻塞渲染；5 分钟内有结论就不重复发请求。
         if (!S.grammarUpstream && !S.checkingGrammar) checkGrammarUpstream(false);
         if (!S.wanxiang && !S.checkingWanxiang) checkWanxiang(false);
+        if (!S.rice && !S.checkingRice) checkRice(false);
       } catch (err) {
         body.innerHTML = '';
         body.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` }));
@@ -82,21 +87,22 @@ export default {
     function render() {
       head.innerHTML = '';
       head.append(
-        el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '万象拼音 · 语法模型 · 外观' })]),
+        el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '万象 / 雾凇 · 语法模型 · 外观' })]),
         el('div', { class: 'row' }, [
           // 联网无通道可选：出网由系统层 TUN 分流。
           el('button', { class: 'btn', type: 'button', text: '⟳ 重新检测', on: { click: load } }),
         ]),
       );
       body.innerHTML = '';
-      body.append(statusCard(), wanxiangCard(), grammarCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), wanxiangCard(), riceCard(), grammarCard(), skinGrid(), appearanceCard());
     }
 
     function statusCard() {
       const s = S.status || {};
       const lights = [
         ['Rime 目录', !!s.dirExists, s.rimeDir || '~/Library/Rime'],
-        ['主方案', !!s.mainSchemaExists, s.wanxiangSchema || 'wanxiang'],
+        ['主方案', !!s.mainSchemaExists,
+          s.wanxiangSchema ? `${s.wanxiangSchema}（万象）` : (s.riceSchema ? `${s.riceSchema}（雾凇）` : '未安装')],
         ['Squirrel', !!(s.squirrelDeployable && s.squirrelLua !== false),
           !s.squirrelDeployable ? '未安装' : (s.squirrelVersion ? `v${s.squirrelVersion}` : '版本未知') + (s.squirrelLua === false ? ' · 不带 lua' : '')],
       ];
@@ -117,9 +123,9 @@ export default {
           ui.stat('当前布局', s.currentLayout ? `${s.currentLayout} / ${s.currentOrientation || '—'}` : '—'),
         ]),
         el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入法里按 F4 或 Ctrl+~ 切换方案。' }),
-        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到万象拼音，请先在下面「万象拼音」里安装。' }) : null,
+        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到任何拼音方案（万象 / 雾凇），请先在下面挑一套安装。' }) : null,
         !s.squirrelDeployable ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: SQUIRREL_SETUP_HINT }) : null,
-        s.squirrelDeployable && s.squirrelLua === false ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '当前鼠须管不带 lua 扩展，万象的处理器跑不起来，请升级到较新版本。' }) : null,
+        s.squirrelDeployable && s.squirrelLua === false ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '当前鼠须管不带 lua 扩展，万象 / 雾凇的 lua 处理器跑不起来，请升级到较新版本。' }) : null,
       ]), { light: allOk ? 'ok' : 'warn', extra: src });
     }
 
@@ -231,6 +237,139 @@ export default {
         el('div', { class: 'muted section', text: '下载后解压进 ~/Library/Rime，装完自动重新部署，压缩包不留。' }),
         el('div', { class: 'muted', text: '你的 *.custom.yaml 与 *.userdb 不会被覆盖，其余同名文件直接覆盖。' }),
       ]));
+    }
+
+    /**
+     * 雾凇拼音（整包）：iDvel/rime-ice 的方案 + 词库 + lua + opencc。
+     * 与万象铺的是同一个 ~/Library/Rime：两套方案都留在选单里，装谁就把谁置顶。
+     */
+    function riceCard() {
+      const st = S.status || {};
+      const schemes = (S.appearance && S.appearance.riceSchemes) || [];
+      const r = S.rice;
+      const installed = !!(st.riceSchema || (r && r.installed));
+      const upd = !!(r && !r.remoteError && r.upToDate === false);
+      const schemeId = schemes.some((e) => e.id === S.riceScheme) ? S.riceScheme : 'rime_ice';
+      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
+
+      const sel = el('select', {
+        style: 'max-width:300px',
+        on: { change: (e) => { S.riceScheme = e.target.value; render(); } },
+      }, schemes.map((e) => el('option', { value: e.id, text: e.label, selected: schemeId === e.id })));
+
+      const installBtn = el('button', {
+        class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
+        type: 'button',
+        disabled: !envOk,
+        text: !installed ? '⬇ 安装雾凇拼音' : (upd ? '⬆ 更新雾凇拼音' : '重新安装'),
+        title: !installed
+          ? '下载整包并铺进 ~/Library/Rime，装完自动重新部署'
+          : upd
+            ? `上游有新词库${r.latest ? `（${r.latest}）` : ''}，点击更新`
+            : '已安装：可换主方案重装，或用同一版本强制重装',
+        on: { click: () => installRice(schemeId) },
+      });
+      const checkBtn = el('button', {
+        class: 'btn', type: 'button',
+        text: S.checkingRice ? '⏳ 检测中…' : '⟳ 检查雾凇版本',
+        disabled: S.checkingRice,
+        on: { click: () => checkRice(true) },
+      });
+
+      const schemaId = st.riceSchema || (r && r.schema) || '';
+      const cur = (S.appearance && S.appearance.currentSchema) || null;
+      const stateLine = installed
+        ? el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已安装：${schemaId}${st.riceVersion ? `（词库 ${st.riceVersion}）` : ''}` })
+        : el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '未安装。' });
+      // 装好了但当前没在用它 —— 两套发行版并存时最容易误判成「装了没效果」
+      const notActive = installed && schemaId && cur && cur !== schemaId
+        ? el('div', {
+            class: 'warn-box', style: 'margin-top:var(--space-2)',
+            text: `当前方案是 ${cur}，按 F4 或 Ctrl+~ 切到「雾凇拼音」。`,
+          })
+        : null;
+
+      return ui.card('雾凇拼音', el('div', {}, [
+        el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
+        stateLine,
+        notActive,
+        !envOk ? el('div', {
+          class: 'warn-box', style: 'margin-top:var(--space-2)',
+          text: st.squirrelDeployable
+            ? '按钮已锁：当前鼠须管缺 lua 扩展，升级后可用（见上方状态卡）。'
+            : '按钮已锁：装好鼠须管（含添加输入法）后才能安装，步骤见上方状态卡。',
+        }) : null,
+        riceUpstreamLine(),
+        el('div', { class: 'muted section', text: '直接拉 main 分支快照（不依赖 release），解压进 ~/Library/Rime 后自动重新部署，压缩包不留。' }),
+        el('div', { class: 'muted', text: '与万象共用同一目录，可并存：装谁就把谁置顶；切回另一套要重装一次（同名文件会被覆盖），*.custom.yaml 与 *.userdb 不覆盖。' }),
+      ]));
+    }
+
+    /** 雾凇上游版本结论行（null = 还在查）。 */
+    function riceUpstreamLine() {
+      const r = S.rice;
+      if (!r) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '⟳ 正在检查上游雾凇版本…' });
+      if (r.remoteError) {
+        return el('div', { class: 'warn-box', style: 'margin-top:var(--space-2)', text: `雾凇版本检查失败：${r.remoteError}（可点「检查雾凇版本」重试）` });
+      }
+      const up = (r.latest && r.latest.short) || '未知';
+      const base = (r.baseline && r.baseline.short) || null;
+      if (r.upToDate === false) {
+        return el('div', {
+          class: 'warn-box', style: 'margin-top:var(--space-2)',
+          text: `⬆ 上游 main 有新提交：本地基线 ${base} → 上游 ${up}——点「⬆ 更新雾凇拼音」重新拉取。`,
+        });
+      }
+      if (r.upToDate === true) {
+        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `✓ 已跟随上游 main 最新提交（${up}）` });
+      }
+      // 判不了就要明说：没基线（比如用别的方式装的）不能冒充「已是最新」
+      if (!r.installed) {
+        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `未安装 · 上游 main ${up}` });
+      }
+      return el('div', {
+        class: 'warn-box', style: 'margin-top:var(--space-2)',
+        text: `已安装，但没有安装基线（大概是用别的方式装的），无法判断是否有新提交。上游 main ${up}——点「重新安装」可建立基线。`,
+      });
+    }
+
+    // 检查雾凇上游版本（服务端读一次远端 rime_ice.dict.yaml 的 version 行）。
+    async function checkRice(showToast) {
+      S.checkingRice = true;
+      render();
+      try {
+        S.rice = await api('GET', '/api/rime/rice');
+        riceCache = { at: Date.now(), value: S.rice };
+        if (showToast) {
+          const r = S.rice;
+          if (r.remoteError) ui.toast('warn', `检查雾凇拼音版本失败：${r.remoteError}`);
+          else if (!r.installed) ui.toast('info', `尚未安装雾凇拼音（上游 main ${(r.latest && r.latest.short) || '未知'}）`);
+          else if (r.upToDate === true) ui.toast('ok', '已跟随上游 main 最新提交');
+          else if (r.upToDate === null) ui.toast('info', '没有安装基线，无法判断是否有更新（重装一次即可建立）');
+          else ui.toast('warn', '上游 main 有新提交，可点「⬆ 更新雾凇拼音」');
+        }
+      } catch (err) {
+        if (showToast) ui.toast('warn', `检查雾凇拼音版本失败：${err.message || err}`);
+      }
+      S.checkingRice = false;
+      render();
+    }
+
+    /** 安装 / 更新雾凇拼音（二次确认：会覆盖同名文件，并把所选主方案置顶）。 */
+    async function installRice(schemeId) {
+      const label = ((S.appearance && S.appearance.riceSchemes) || []).find((e) => e.id === schemeId);
+      const ok = await ui.confirmDialog({
+        title: '安装雾凇拼音', confirmLabel: '开始安装',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将从 GitHub 拉 main 分支最新快照（约 17MB）解压到 ~/Library/Rime，主方案「${(label || {}).label || schemeId}」置顶，随后重新部署。` }),
+          el('p', { class: 'muted section', text: '不用官方 release 包（已长期不发版）：装完会记下上游提交号，之后有新提交能提醒。' }),
+          el('p', { class: 'muted section', text: '与万象共用目录：会覆盖 default.yaml 等同名文件；已装万象的话，之后切回需重装一次。' }),
+          el('p', { class: 'muted section', text: '*.custom.yaml 与 *.userdb 不覆盖。' }),
+          el('p', { class: 'muted section', text: '装完按 F4 或 Ctrl+~ 选「雾凇拼音」。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'install_rice', { schema: schemeId }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
     /** 万象拼音上游版本结论行（null = 还在查）。 */

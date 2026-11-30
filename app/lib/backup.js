@@ -21,8 +21,11 @@ const readTextSafe = paths.readTextSafe;
 const runGit = git.run;
 
 // 导出（收集）
-/** 万象主方案文件（任一存在即视为已安装）。 */
-const WANXIANG_SCHEMA_FILES = ['wanxiang.schema.yaml', 'wanxiang_pro.schema.yaml', 'wanxiang_lite.schema.yaml', 'wanxiang_pure.schema.yaml'];
+/** 主方案文件（任一存在即视为装过某套发行版；万象与雾凇都算）。 */
+const RIME_SCHEMA_FILES = [
+  'wanxiang.schema.yaml', 'wanxiang_pro.schema.yaml', 'wanxiang_lite.schema.yaml', 'wanxiang_pure.schema.yaml',
+  'rime_ice.schema.yaml', 'double_pinyin.schema.yaml', 'double_pinyin_flypy.schema.yaml',
+];
 
 /** Rime 目录下需要备份的配置文件清单（*.custom.yaml 原文）。 */
 function collectRimeFiles() {
@@ -256,8 +259,8 @@ function applyPayloadSteps(getPayload) {
       run: async (ctx) => {
         const { data } = validatePayload(getPayload());
         // 换新机时方案本体还没装：配置文件写进去也是孤立的，必须提示回去装一次
-        if (!WANXIANG_SCHEMA_FILES.some((f) => paths.exists(`${paths.RIME_DIR}/${f}`))) {
-          ctx.log('warn', '本机还没有万象拼音：配置已写入，但请到「Rime 输入法」安装一次，方案才会生效');
+        if (!RIME_SCHEMA_FILES.some((f) => paths.exists(`${paths.RIME_DIR}/${f}`))) {
+          ctx.log('warn', '本机还没有安装拼音方案（万象 / 雾凇）：配置已写入，但请到「Rime 输入法」安装一次，方案才会生效');
         }
         applyRimeFiles(ctx, data.rime && data.rime.files);
         const grams = (data.rime && Array.isArray(data.rime.grammarModels)) ? data.rime.grammarModels : [];

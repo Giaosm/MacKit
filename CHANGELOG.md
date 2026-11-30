@@ -8,6 +8,20 @@
 
 ## 未发布
 
+### 恢复雾凇拼音，与万象并存可切换（2026-12-01）
+- 新增雾凇拼音（iDvel/rime-ice）安装：**直接拉 main 分支快照**（`codeload .../zip/refs/heads/main`），
+  不走 release —— 官方正式包停在 `2026.06.30`（半年不发版），`nightly` 又是不在 release 列表里的隐藏 tag，
+  两者都不能当稳定来源。8 个可选主方案（全拼 / 自然码 / 小鹤 / 微软 / 搜狗 / ABC / 加加 / 紫光）。
+- 更新判定：装完把上游 `HEAD` 的提交号记进 `~/.mackit/cache/rime-ice-install.json`，
+  之后用 `git ls-remote` 比对（几 KB）。三态输出：`true` 最新 / `false` 有新提交 / `null` 判断不了（没有基线），
+  界面按三态分别措辞，绝不在查不到时冒充"已是最新"。
+- main 快照要多做两步：解压时排除 `others/`（里面有非 ASCII 文件名，`unzip` 会报 truncated 并退出非 0），
+  铺入时过滤 `.github/`、`build/`、`README.md`、`AGENTS.md`、`LICENSE`（目录要连自己一起匹配，否则留空目录）。
+- 两套发行版共用同一个 Rime 目录、互不删除对方文件：装谁就把谁置顶到 `schema_list`，
+  另一套的方案仍留在选单里，按 F4 即可切；切回另一套要重装一次（`default.yaml` 等同名文件会被覆盖）。
+- 主方案判定改为「优先当前生效方案」，否则换发行版后会报成上一个（`wanxiangInstalledSchema` / `riceInstalledSchema`）。
+- 备份恢复的「方案是否已装」判定两套都认。
+
 ### Rime 只保留万象拼音（2026-11-30）
 - 移除雾凇拼音（rime-ice）整条链路：plum 安装（`~/plum`、`rime-install`）、8 个方案表、词库上游检测、语法补丁合并/移除
   机制（约 200 行）、`/api/rime/upstream`、前端「词库」卡片与方案下拉。
