@@ -241,6 +241,7 @@ const QUERY_ROUTES = Object.freeze([
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
   { path: '/api/rime/grammar', module: 'rime', query: 'grammar' },
+  { path: '/api/rime/backups', module: 'rime', query: 'backups' },
   // 会真的去 GitHub 查一次 release（有可见的联网副作用）→ 必须由界面发起
   { path: '/api/rime/wanxiang', module: 'rime', query: 'wanxiang', guard: '查询万象拼音版本' },
   { path: '/api/rime/rice', module: 'rime', query: 'rice', guard: '查询雾凇拼音版本' },
