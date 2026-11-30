@@ -214,26 +214,31 @@ export default {
       const st = S.status || {};
       const editions = (S.appearance && S.appearance.wanxiangEditions) || [];
       const w = S.wanxiang;
-      const installed = !!(st.wanxiangSchema || (w && w.installed));
-      const upd = !!(w && !w.remoteError && w.upToDate === false);
       const editionId = editions.some((e) => e.id === S.wanxiangEdition) ? S.wanxiangEdition : 'base';
+      const chosenEdition = editions.find((e) => e.id === editionId);
+      // 按「下拉框选中的这一套」判断装没装，而不是按 F4 当前在用哪套
+      const installed = chosenEdition
+        ? !!chosenEdition.installed
+        : !!(st.wanxiangSchema || (w && w.installed));
+      const upd = installed && !!(w && !w.remoteError && w.upToDate === false);
       const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
 
       const sel = el('select', {
         style: 'max-width:300px',
         on: { change: (e) => { S.wanxiangEdition = e.target.value; render(); } },
       }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
-      // 三态：没装 → 安装；有更新 → 更新；已装且最新 → 锁灰（方案切换用 F4 / Ctrl+~，状态卡有提示）
-      const btnText = !installed ? '⬇ 安装' : upd ? '⬆ 更新' : '✓ 已安装';
+      // 装了且最新 → 锁灰「✓ 已安装」；有更新 → 可点「⬆ 更新」；没装 → 可点「⬇ 安装」
+      const locked = installed && !upd;
+      const btnText = upd ? '⬆ 更新' : installed ? '✓ 已安装' : '⬇ 安装';
       const installBtn = el('button', {
-        class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button', disabled: !envOk || (installed && !upd),
+        class: 'btn' + (locked ? '' : ' btn--primary'),
+        type: 'button', disabled: !envOk || locked,
         text: btnText,
-        title: !installed
-          ? '下载官方整包并铺进 ~/Library/Rime，装完自动重新部署'
-          : upd
-            ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击更新`
-            : '已安装且是最新版；换方案按 F4 或 Ctrl+~',
+        title: upd
+          ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击下载并置顶`
+          : installed
+            ? '已安装且是最新版；换方案按 F4 或 Ctrl+~'
+            : '下载官方整包并铺进 ~/Library/Rime，装完自动重新部署',
         on: { click: () => installWanxiang(editionId) },
       });
       const checkBtn = el('button', {
@@ -254,25 +259,30 @@ export default {
       const st = S.status || {};
       const schemes = (S.appearance && S.appearance.riceSchemes) || [];
       const r = S.rice;
-      const installed = !!(st.riceSchema || (r && r.installed));
-      const upd = !!(r && !r.remoteError && r.upToDate === false);
       const schemeId = schemes.some((e) => e.id === S.riceScheme) ? S.riceScheme : 'rime_ice';
+      const chosenScheme = schemes.find((e) => e.id === schemeId);
+      // 同上：按所选主方案判断装没装，跟 F4 当前选中项无关
+      const installed = chosenScheme
+        ? !!chosenScheme.installed
+        : !!(st.riceSchema || (r && r.installed));
+      const upd = installed && !!(r && !r.remoteError && r.upToDate === false);
       const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
 
       const sel = el('select', {
         style: 'max-width:300px',
         on: { change: (e) => { S.riceScheme = e.target.value; render(); } },
       }, schemes.map((e) => el('option', { value: e.id, text: e.label, selected: schemeId === e.id })));
-      const btnText = !installed ? '⬇ 安装' : upd ? '⬆ 更新' : '✓ 已安装';
+      const locked = installed && !upd;
+      const btnText = upd ? '⬆ 更新' : installed ? '✓ 已安装' : '⬇ 安装';
       const installBtn = el('button', {
-        class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
-        type: 'button', disabled: !envOk || (installed && !upd),
+        class: 'btn' + (locked ? '' : ' btn--primary'),
+        type: 'button', disabled: !envOk || locked,
         text: btnText,
-        title: !installed
-          ? '拉取 main 分支最新快照并铺进 ~/Library/Rime'
-          : upd
-            ? `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击更新`
-            : '已安装且是最新版；换方案按 F4 或 Ctrl+~',
+        title: upd
+          ? `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击拉取并置顶`
+          : installed
+            ? '已安装且是最新版；换方案按 F4 或 Ctrl+~'
+            : '拉取 main 分支最新快照并铺进 ~/Library/Rime',
         on: { click: () => installRice(schemeId) },
       });
       const checkBtn = el('button', {

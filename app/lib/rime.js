@@ -318,9 +318,27 @@ function parseFirstSchema(text) {
   return m ? m[1] : null;
 }
 
-/** 当前生效的输入方案：build/default.yaml 优先 → default.custom.yaml；都读不到 → null（两套发行版下不能瞎猜）。 */
+/** 从 user.yaml 的 var: 块里取 librime 记录的最后一次选中方案（F4 / Ctrl+~ 切换的产物）。 */
+function parseSelectedSchema(text) {
+  const lines = String(text == null ? '' : text).split(/\r?\n/);
+  const varIdx = lines.findIndex((l) => /^var\s*:/.test(l));
+  if (varIdx < 0) return null;
+  const baseIndent = /^\s*/.exec(lines[varIdx])[0].length;
+  for (let i = varIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (/^\s*/.exec(line)[0].length <= baseIndent) break;
+    const m = /^\s+previously_selected_schema:\s*["']?([\w-]+)/.exec(line);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/** 当前生效的输入方案：user.yaml（F4 切换结果）→ build/default.yaml → default.custom.yaml；
+ *  置顶只改 schema_list，与 F4 切换不同步，所以必须先读 user.yaml。都读不到 → null（两套发行版下不能瞎猜）。 */
 function readCurrentSchema() {
-  return parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
+  return parseSelectedSchema(readTextSafe(paths.RIME_USER_YAML))
+      || parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
       || parseFirstSchema(readTextSafe(paths.RIME_DEFAULT_CUSTOM))
       || null;
 }
@@ -1209,16 +1227,24 @@ function statusSnapshot() {
 
 // 外观总览（供前端渲染当前值 + 可选项）：当前皮肤/布局/方向 + 4 布局 + 皮肤来源 + 万象发行版。
 async function queryAppearance() {
+  // 与 installedSchemes() 同口径：文件在盘上不等于「装了」，还必须进方案选单。
+  // 雾凇整包把 8 个方案文件都铺了，但选单里只有用户留下的那几个。
+  const listed = new Set(listedSchemas());
+  const isInstalled = (schema) => listed.has(schema) && paths.exists(rimePath(schema + '.schema.yaml'));
   return {
     status: statusSnapshot(),
     current: readCurrentAppearance(),
     currentSchema: readCurrentSchema(),
     layouts: LAYOUTS.map((l) => ({ ...l })),
     grammarModels: readGrammarModels(),
-    // 万象拼音可选的发行版（静态表，不需要联网）
-    wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({ id, label: e.label })),
-    // 雾凇拼音可选的主方案
-    riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({ id, label })),
+    // 万象拼音可选的发行版：installed 决定「安装 / 更新 / 已安装」
+    wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({
+      id, label: e.label, schema: e.schema, installed: isInstalled(e.schema),
+    })),
+    // 雾凇拼音可选的主方案，同上
+    riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({
+      id, label, installed: isInstalled(id),
+    })),
   };
 }
 

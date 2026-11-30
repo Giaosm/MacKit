@@ -28,6 +28,8 @@ export const RIME_SQUIRREL = path.join(RIME_DIR, 'squirrel.yaml');
 export const RIME_BUILD_SQUIRREL = path.join(RIME_DIR, 'build', 'squirrel.yaml');
 export const RIME_BUILD_DEFAULT = path.join(RIME_DIR, 'build', 'default.yaml');
 export const RIME_DEFAULT_CUSTOM = path.join(RIME_DIR, 'default.custom.yaml');
+/** F4 / Ctrl+~ 切换后由 librime 写入 var.previously_selected_schema */
+export const RIME_USER_YAML = path.join(RIME_DIR, 'user.yaml');
 export const SQUIRREL_APP = '/Library/Input Methods/Squirrel.app';
 export const SQUIRREL_PLIST = path.join(SQUIRREL_APP, 'Contents', 'Info.plist');
 export const SQUIRREL_BIN = path.join(SQUIRREL_APP, 'Contents', 'MacOS', 'Squirrel');
