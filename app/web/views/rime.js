@@ -1,6 +1,10 @@
 // MacKit · Rime 输入法（视图）
 
 const SOURCE_LABEL = { squirrel: 'squirrel.yaml', build: 'build/squirrel.yaml', degraded: '降级（仅名称）' };
+/** 鼠须管缺失的完整指引：只在顶部状态卡说一次，操作卡片只指回上方便可，别同页念两遍 */
+const SQUIRREL_SETUP_HINT = '未安装鼠须管（Squirrel）：万象拼音需要它来加载。brew install --cask squirrel-app，'
+  + '或从 rime.im/download 下载。首次安装后必须注销或重启一次，才会出现在输入法列表里；'
+  + '之后到「系统设置 → 键盘 → 输入法」添加「鼠须管」。';
 
 /** 缩略图共用底：棋盘格表示「候选窗浮在桌面之上」，半透明皮肤（alpha<1）能看出叠色 */
 const PREVIEW_BG = 'border-radius:6px; padding:5px; background:repeating-conic-gradient(#ececec 0% 25%, #fafafa 0% 50%) 0 0 / 10px 10px';
@@ -114,7 +118,7 @@ export default {
         ]),
         el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入法里按 F4 或 Ctrl+~ 切换方案。' }),
         gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到万象拼音，请先在下面「万象拼音」里安装。' }) : null,
-        !s.squirrelDeployable ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未安装鼠须管（Squirrel）：万象拼音需要它来加载。brew install --cask squirrel-app，或从 rime.im/download 下载。' }) : null,
+        !s.squirrelDeployable ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: SQUIRREL_SETUP_HINT }) : null,
         s.squirrelDeployable && s.squirrelLua === false ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '当前鼠须管不带 lua 扩展，万象的处理器跑不起来，请升级到较新版本。' }) : null,
       ]), { light: allOk ? 'ok' : 'warn', extra: src });
     }
@@ -216,11 +220,12 @@ export default {
         el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
         stateLine,
         notActive,
+        // 安装步骤只在顶部状态卡说一遍，这里只交代「为什么按钮点不动」
         !envOk ? el('div', {
           class: 'warn-box', style: 'margin-top:var(--space-2)',
           text: st.squirrelDeployable
-            ? '当前鼠须管不带 lua 扩展，万象跑不起来：请先升级到较新版本。'
-            : '需要先安装鼠须管（Squirrel）：brew install --cask squirrel-app，或从 rime.im/download 下载。',
+            ? '按钮已锁：当前鼠须管缺 lua 扩展，升级后可用（见上方状态卡）。'
+            : '按钮已锁：装好鼠须管（含添加输入法）后才能安装万象，步骤见上方状态卡。',
         }) : null,
         wanxiangUpstreamLine(),
         el('div', { class: 'muted section', text: '下载后解压进 ~/Library/Rime，装完自动重新部署，压缩包不留。' }),

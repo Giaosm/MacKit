@@ -350,6 +350,9 @@ function runNet(ctx, desc, bin, args, extra = {}) {
 // 万象的处理器 / 翻译器 / 滤镜几乎全是 lua，所以只判「装没装」不够：
 // 老版本不带 librime-lua，文件铺进去也只会部署失败或静默不生效。
 const SQUIRREL_DOWNLOAD = 'https://rime.im/download';
+/** 安装与启用分两句：装完不注销，输入法列表里根本不会出现它，这一步最容易漏 */
+const SQUIRREL_INSTALL_STEP = `先安装：brew install --cask squirrel-app，或从 ${SQUIRREL_DOWNLOAD} 下载`;
+const SQUIRREL_ENABLE_STEP = '首次装完必须注销或重启一次，再到「系统设置 → 键盘 → 输入法」添加「鼠须管」';
 
 /** Squirrel 是否已安装（看可执行文件）。 */
 const squirrelInstalled = () => paths.exists(paths.SQUIRREL_BIN);
@@ -374,8 +377,7 @@ function squirrelVersion() {
 function requireSquirrel(ctx) {
   if (!squirrelInstalled()) {
     throw new AppError(ERR.ENV_MISSING, '未安装鼠须管（Squirrel）',
-      `万象拼音需要由鼠须管加载。先安装：brew install --cask squirrel-app，或从 ${SQUIRREL_DOWNLOAD} 下载；`
-      + '装完到「系统设置 → 键盘 → 输入法」添加「鼠须管」，再回来安装万象。');
+      `万象拼音需要由鼠须管加载。${SQUIRREL_INSTALL_STEP}；${SQUIRREL_ENABLE_STEP}，再回来安装万象。`);
   }
   if (squirrelLuaState() === false) {
     throw new AppError(ERR.ENV_MISSING, '当前鼠须管不带 lua 扩展',
@@ -384,7 +386,8 @@ function requireSquirrel(ctx) {
   }
   const ver = squirrelVersion();
   ctx.log('ok', `鼠须管${ver ? ` ${ver}` : ''}（已带 lua 扩展）`);
-  ctx.log('info', '若系统输入法里还没有它：系统设置 → 键盘 → 输入法 → 编辑 → ＋ → 中文（简体）→ 鼠须管');
+  // 文件在 ≠ 已启用：装完没注销过的话，输入法列表里还看不到它
+  ctx.log('info', `若系统输入法里还没有它：${SQUIRREL_ENABLE_STEP}`);
 }
 
 /** deploy_rime：存在可执行则 `Squirrel --reload`，否则提示手动重新部署。 */

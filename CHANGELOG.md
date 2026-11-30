@@ -20,6 +20,9 @@
   插件目录里没有 `librime-lua.dylib`（万象的 lua 依赖，官方 pkg 位于 `Contents/Frameworks/rime-plugins/`）也拦下
   （目录不存在时判不了，只提示不拦）。状态卡改为显示 Squirrel 版本，缺环境时「安装万象拼音」按钮锁灰；
   模型下载同样先校验，并自建 Rime 目录。
+- 提示补上首次安装鼠须管后必须注销/重启一次（系统才会把它注册成输入法），
+  否则「设置里添加输入法」这一步会静默失败。同页只讲一次：完整步骤放状态卡，
+  「万象拼音」卡片只说明按钮为何锁灰；后端把「安装」与「启用」拆成两个复用片段。
 
 ### 移除「音乐下载」模块（2026-10-09）
 - 删除 `lib/music.js`、`lib/music/`（bridge.py / sources / session / stream / env / ndjson）、`web/views/music.js`，
