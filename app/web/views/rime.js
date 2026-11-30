@@ -41,8 +41,6 @@ export default {
       checkingRice: false,
       riceScheme: 'rime_ice',
       grammar: null,
-      backups: [],
-      restoreFile: null,
     };
     /** 上游是否明确「有新版」：只有这种情况才允许点更新（与 LibreTV 一致）。 */
     const hasNew = (u) => !!(u && !u.remoteError && u.upToDate === false);
@@ -59,12 +57,11 @@ export default {
       body.innerHTML = '';
       body.append(el('div', { class: 'view-loading', text: '正在读取 Rime 状态…' }));
       try {
-        const [status, skins, appearance, grammar, backups] = await Promise.all([
+        const [status, skins, appearance, grammar] = await Promise.all([
           api('GET', '/api/rime/status'), api('GET', '/api/rime/skins'),
           api('GET', '/api/rime/appearance'), api('GET', '/api/rime/grammar'),
-          api('GET', '/api/rime/backups'),
         ]);
-        S.status = status; S.skins = skins; S.appearance = appearance; S.grammar = grammar; S.backups = backups;
+        S.status = status; S.skins = skins; S.appearance = appearance; S.grammar = grammar;
         // appliedXxx = 配置里**正在生效**的值（决定「当前使用」徽章）；
         if (status.currentSkin) S.appliedSkin = status.currentSkin;
         if (status.currentLayout) {
@@ -99,7 +96,7 @@ export default {
         ]),
       );
       body.innerHTML = '';
-      body.append(statusCard(), wanxiangCard(), riceCard(), grammarCard(), backupCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), wanxiangCard(), riceCard(), grammarCard(), skinGrid(), appearanceCard());
     }
 
     function statusCard() {
@@ -456,57 +453,6 @@ export default {
           ? el('div', {}, schemes.map((sc) => grammarSwitch(sc)))
           : el('div', { class: 'muted', text: '未装拼音方案' }),
       ]));
-    }
-
-    /** 用户数据备份 / 恢复：自造词 / 词频 / 万象手动排序 + 自定义短语表。 */
-    function backupCard() {
-      const backups = S.backups || [];
-      const chosen = (S.restoreFile && backups.some((b) => b.name === S.restoreFile))
-        ? S.restoreFile : (backups[0] && backups[0].name);
-      const sel = backups.length
-        ? el('select', {
-            style: 'max-width:280px',
-            on: { change: (e) => { S.restoreFile = e.target.value; render(); } },
-          }, backups.map((b) => el('option', {
-            value: b.name,
-            text: `${fmtDay(b.mtime)} · ${ctx.fmtSize(b.size)}`,
-            selected: chosen === b.name,
-          })))
-        : el('span', { class: 'muted', style: 'font-size:12px', text: '桌面上还没有备份包' });
-
-      return ui.card('用户数据备份', el('div', {}, [
-        el('div', { class: 'muted section', text: '只备份自造词、词频、万象手动排序（*.userdb）与自定义短语表；方案、词库、皮肤、模型可重新下载，不备份。' }),
-        el('div', { class: 'row', style: 'margin-top:var(--space-2); gap:8px' }, [
-          el('button', {
-            class: 'btn btn--primary', type: 'button', text: '⬇ 备份到桌面',
-            title: '打包成 ~/Desktop/rime-userdata-年月日-时分秒.tar.gz',
-            on: { click: () => { ctx.runTask('rime', 'backup_user_data', {}).catch(() => {}); } },
-          }),
-          el('span', { class: 'muted', style: 'font-size:12px', text: '→ ~/Desktop/rime-userdata-*.tar.gz' }),
-        ]),
-        el('div', { class: 'muted section', style: 'margin-top:var(--space-3)', text: '从桌面备份恢复（会覆盖当前数据）' }),
-        el('div', { class: 'row', style: 'gap:8px' }, [
-          sel,
-          el('button', {
-            class: 'btn', type: 'button', text: '⬆ 恢复所选备份',
-            disabled: !chosen,
-            title: '恢复前自动备份当前数据；会短暂关闭鼠须管并重新部署',
-            on: { click: () => restoreBackup(chosen) },
-          }),
-        ]),
-      ]));
-    }
-
-    async function restoreBackup(file) {
-      const ok = await ui.confirmDialog({
-        title: '恢复用户数据', confirmLabel: '开始恢复',
-        body: el('div', {}, [
-          el('p', { class: 'muted', text: `将用「${file}」覆盖当前的自造词、词频、万象手动排序与自定义短语表。` }),
-          el('p', { class: 'muted section', text: '恢复前会自动把当前数据另存一份到桌面；过程中会短暂关闭鼠须管并重新部署。' }),
-        ]),
-      });
-      if (!ok) return;
-      try { await ctx.runTask('rime', 'restore_user_data', { file }, { confirm: true }); } catch { /* runTask 已 toast */ }
     }
 
     /** 单个拼音方案的语法模型开关。 */

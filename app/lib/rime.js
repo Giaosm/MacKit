@@ -641,80 +641,6 @@ const WANXIANG_SCHEMA_NAMES = Object.freeze({
  *  两个发行版共用同一套规则 —— 切换发行版时对方的方案文件不在保护范围内，会被同名覆盖。 */
 const DIST_KEEP_RE = /^(?:user|installation)\.yaml$|\.custom\.yaml$|\.userdb$|\.gram$|^custom_phrase(?:\.dict)?\.yaml$|^custom_phrase\.txt$/;
 
-/** 备份清单：自造词 / 词频 / 万象手动排序（*.userdb）+ 自定义短语表。
- *  故意不含 *.custom.yaml（皮肤 / 布局 / 语法开关）—— 那些配置跟着 MacKit 走，不在这次备份范围。 */
-function rimeUserDataNames() {
-  if (!paths.exists(paths.RIME_DIR)) return [];
-  return fs.readdirSync(paths.RIME_DIR).filter((n) =>
-    /\.userdb$/.test(n) || /^custom_phrase(?:\.dict)?\.yaml$/.test(n) || n === 'custom_phrase.txt');
-}
-
-/** 桌面备份包的名字格式（只认我们生成的，恢复时不接受任意路径） */
-const BACKUP_NAME_RE = /^rime-userdata-\d{8}-\d{6}\.tar\.gz$/;
-
-function backupStamp() {
-  const d = new Date();
-  const p2 = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
-}
-
-/** 打包用户数据到桌面；backup 与 restore 的「恢复前自动备份」共用。 */
-async function packRimeUserData(ctx) {
-  const names = rimeUserDataNames();
-  if (!names.length) {
-    throw new AppError(ERR.NOT_FOUND, '没有可备份的用户数据', '目前既没有 *.userdb 也没有自定义短语表');
-  }
-  const out = path.join(paths.HOME, 'Desktop', `rime-userdata-${backupStamp()}.tar.gz`);
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  await exec.runLogged(ctx, '打包用户数据', 'tar',
-    ['-czf', out, '-C', paths.RIME_DIR, ...names], { timeoutMs: 120_000 });
-  const size = fs.statSync(out).size;
-  ctx.log('ok', `备份完成：${out}（${size < 1024 ? `${size} B` : `${(size / 1024).toFixed(1)} KB`}）`);
-  return out;
-}
-
-function backupArchivePath(name) {
-  const base = String(name == null ? '' : name);
-  return BACKUP_NAME_RE.test(base) ? path.join(paths.HOME, 'Desktop', base) : null;
-}
-
-/** 解包前校验：绝对路径、上级路径、符号链接、白名单外条目一律拒绝。 */
-async function verifyBackupArchive(ctx, file) {
-  const res = await exec.run('tar', ['-tzvf', file], { timeoutMs: 60_000 });
-  if (res.code !== 0) throw new AppError(ERR.PARSE_FAILED, '备份包打不开', '文件可能损坏，或不是本应用生成的 tar.gz');
-  const entries = String(res.stdout || '').split('\n').filter(Boolean);
-  if (!entries.length) throw new AppError(ERR.PARSE_FAILED, '备份包是空的', '请换一个备份文件');
-  for (const line of entries) {
-    if (line.includes(' -> ')) {
-      throw new AppError(ERR.PARSE_FAILED, '备份包含符号链接，拒绝恢复', '只接受自造词目录与自定义短语表的普通文件');
-    }
-    const name = line.trim().split(/\s+/).pop();   // 我们生成的路径不含空格
-    if (!name) continue;
-    const top = name.replace(/^\.\//, '').split('/')[0];
-    if (name.startsWith('/') || name.split('/').includes('..') || !top) {
-      throw new AppError(ERR.PARSE_FAILED, '备份包含非法路径，拒绝恢复', top);
-    }
-    if (!/^[^/]+\.userdb$/.test(top) && top !== 'custom_phrase.dict.yaml' && top !== 'custom_phrase.txt') {
-      throw new AppError(ERR.PARSE_FAILED, '备份包含范围外文件，拒绝恢复', top);
-    }
-  }
-  ctx.log('ok', `校验通过：${entries.length} 个条目，全部是用户数据`);
-}
-
-/** 恢复前先停掉鼠须管，避免 LevelDB 被占用时覆盖 */
-async function stopSquirrel(ctx) {
-  const ps = await exec.run('ps', ['-axo', 'pid=,command='], { timeoutMs: 15_000 });
-  const pids = String(ps.stdout || '').split('\n')
-    .map((line) => /^\s*(\d+)\s+(.+)$/.exec(line))
-    .filter((m) => m && m[2].trim() === paths.SQUIRREL_BIN)
-    .map((m) => Number(m[1]));
-  for (const pid of pids) {
-    try { process.kill(pid, 'SIGTERM'); ctx.log('info', `已关闭鼠须管（pid ${pid}）`); }
-    catch { /* 进程已退出 */ }
-  }
-  if (!pids.length) ctx.log('info', '鼠须管当前没在运行，无需关闭');
-}
-
 /** Rime 用户目录下的文件（两个发行版共用同一个目录） */
 const rimePath = (name) => path.join(paths.RIME_DIR, name);
 
@@ -966,82 +892,6 @@ function peelSingleTopDir(dir) {
 const DEPLOY_STEP = { id: 'deploy', title: '重新部署', run: async (ctx) => { await deployRime(ctx); } };
 
 const actions = {
-  /** 备份用户数据：自造词 / 词频 / 万象手动排序（*.userdb）+ 自定义短语表。
-   *  不碰方案、词库、皮肤、语法模型 —— 那些都能重新下载。产出 tar.gz 放桌面。 */
-  backup_user_data: {
-    title: '备份用户数据',
-    destructive: false,
-    steps: () => [
-      {
-        id: 'collect', title: '收集用户数据',
-        run: async (ctx) => {
-          if (!paths.exists(paths.RIME_DIR)) {
-            throw new AppError(ERR.ENV_MISSING, '还没有 Rime 用户目录', '先装一套拼音方案再备份');
-          }
-          const found = rimeUserDataNames();
-          if (found.length === 0) {
-            throw new AppError(ERR.NOT_FOUND, '没有找到可备份的用户数据',
-              '目前既没有 *.userdb，也没有自定义短语表');
-          }
-          ctx.log('ok', `找到 ${found.length} 项：${found.join('、')}`);
-        },
-      },
-      {
-        id: 'pack', title: '打包到桌面',
-        run: async (ctx) => {
-          await packRimeUserData(ctx);
-          ctx.log('info', '恢复时先关掉鼠须管，解压回 ~/Library/Rime/，再用输入法菜单的「重新部署」');
-        },
-      },
-    ],
-  },
-
-  /** 恢复用户数据：校验备份包 → 先备份当前数据 → 停鼠须管 → 解压覆盖 → 重新部署。 */
-  restore_user_data: {
-    title: '恢复用户数据',
-    destructive: true,
-    steps: (params) => {
-      const file = backupArchivePath(params.file);
-      return [
-        {
-          id: 'check', title: '检查备份包',
-          run: async (ctx) => {
-            if (!file || !paths.exists(file)) {
-              throw new AppError(ERR.NOT_FOUND, '备份包不存在', '请从桌面备份列表里选一个');
-            }
-            if (!paths.exists(paths.RIME_DIR)) {
-              throw new AppError(ERR.ENV_MISSING, '还没有 Rime 用户目录', '先装一套拼音方案再恢复');
-            }
-            await verifyBackupArchive(ctx, file);
-          },
-        },
-        {
-          id: 'prebackup', title: '先备份当前数据',
-          run: async (ctx) => {
-            if (rimeUserDataNames().length) await packRimeUserData(ctx);
-            else ctx.log('info', '当前没有用户数据，跳过恢复前备份');
-          },
-        },
-        {
-          id: 'stop', title: '关闭鼠须管',
-          run: async (ctx) => { await stopSquirrel(ctx); },
-        },
-        {
-          id: 'restore', title: '解压恢复',
-          run: async (ctx) => {
-            await exec.runLogged(ctx, '解压恢复用户数据', 'tar',
-              ['-xzf', file, '-C', paths.RIME_DIR], { timeoutMs: 120_000 });
-            ctx.log('ok', '已恢复：自造词 / 词频 / 万象手动排序 / 自定义短语表');
-          },
-        },
-        {
-          id: 'deploy', title: '重新部署',
-          run: async (ctx) => { await deployRime(ctx); },
-        },
-      ];
-    },
-  },
-
   /** 安装 / 更新万象拼音（整包发行版）：下载 zip → 解压 → 铺进 Rime 目录 → 补模型 → 重新部署。
    *  包里自带的 default.yaml 会接管方案选单。 */
   install_wanxiang: {
@@ -1441,19 +1291,6 @@ async function queryGrammar() {
   };
 }
 
-// GET /api/rime/backups → 桌面上可恢复的备份包（最新 10 个）。
-async function queryBackups() {
-  let names = [];
-  try { names = fs.readdirSync(path.join(paths.HOME, 'Desktop')); } catch { return []; }
-  return names.filter((n) => BACKUP_NAME_RE.test(n))
-    .map((n) => {
-      const st = fs.statSync(path.join(paths.HOME, 'Desktop', n));
-      return { name: n, size: st.size, mtime: st.mtimeMs };
-    })
-    .sort((a, b) => b.mtime - a.mtime)
-    .slice(0, 10);
-}
-
 export default {
   id: 'rime',
   actions,
@@ -1465,6 +1302,5 @@ export default {
     wanxiang: queryWanxiang,
     rice: queryRice,
     grammar: queryGrammar,
-    backups: queryBackups,
   },
 };

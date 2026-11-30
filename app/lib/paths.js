@@ -18,6 +18,7 @@ export const MACKIT_DIR = path.join(HOME, '.mackit');
 export const RUNTIME_JSON = path.join(MACKIT_DIR, 'runtime.json');
 export const LOGS_DIR = path.join(MACKIT_DIR, 'logs');
 export const HISTORY_DIR = path.join(MACKIT_DIR, 'history');
+export const WEBDAV_JSON = path.join(MACKIT_DIR, 'webdav.json');
 export const CACHE_DIR = path.join(MACKIT_DIR, 'cache');
 
 // Rime

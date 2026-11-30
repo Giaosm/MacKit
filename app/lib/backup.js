@@ -1,0 +1,267 @@
+// MacKit · 备份中心（后端模块）：把 Rime 用户数据备份到 WebDAV，或从中恢复。
+// 只装四类：自造词 / 词频 / 万象手动排序（*.userdb）与自定义短语表。
+// 方案、词库、皮肤、语法模型都能重新下载，不进包；备份只存云端，不落本地文件。
+
+import fs from 'node:fs';
+import path from 'node:path';
+import * as paths from './paths.js';
+import * as store from './store.js';
+import * as exec from './exec.js';
+import * as webdav from './webdav.js';
+import { deployRime } from './rime.js';
+
+const { ERR, AppError } = exec;
+const { DAV_ERR } = webdav;
+
+const PAYLOAD_TYPE = 'rime-userdata';
+const PAYLOAD_VERSION = 1;
+
+/** 备份包里允许出现的根级名字（与安装保护名单里的「不可重建」数据一致）。 */
+function isUserDataName(name) {
+  return /^[^/\\]+\.userdb$/.test(name)
+    || /^custom_phrase(?:\.dict)?\.yaml$/.test(name)
+    || name === 'custom_phrase.txt';
+}
+
+function userDataNames() {
+  if (!paths.exists(paths.RIME_DIR)) return [];
+  return fs.readdirSync(paths.RIME_DIR).filter(isUserDataName);
+}
+
+/** 读取 Rime 用户数据 → JSON 信封（二进制走 base64，WebDAV 上就是一个 .json 文件）。 */
+function collectPayload() {
+  if (!paths.exists(paths.RIME_DIR)) {
+    throw new AppError(ERR.ENV_MISSING, '还没有 Rime 用户目录', '先装一套拼音方案再备份');
+  }
+  const names = userDataNames();
+  if (names.length === 0) {
+    throw new AppError(ERR.NOT_FOUND, '没有可备份的用户数据', '目前既没有 *.userdb 也没有自定义短语表');
+  }
+  const files = {};
+  for (const name of names) {
+    const full = path.join(paths.RIME_DIR, name);
+    if (fs.statSync(full).isDirectory()) {
+      const entries = {};
+      const walk = (dir, rel) => {
+        for (const item of fs.readdirSync(dir)) {
+          const r = rel ? `${rel}/${item}` : item;
+          const p = path.join(dir, item);
+          if (fs.statSync(p).isDirectory()) walk(p, r);
+          else entries[r] = fs.readFileSync(p).toString('base64');
+        }
+      };
+      walk(full, '');
+      files[name] = { kind: 'dir', files: entries };
+    } else {
+      files[name] = { kind: 'file', data: fs.readFileSync(full).toString('base64') };
+    }
+  }
+  return { type: PAYLOAD_TYPE, version: PAYLOAD_VERSION, createdAt: new Date().toISOString(), files };
+}
+
+/** 恢复前校验：信封类型、根级文件名、内部相对路径，全部白名单。 */
+function validatePayload(payload) {
+  if (!payload || payload.type !== PAYLOAD_TYPE || payload.version !== PAYLOAD_VERSION
+      || !payload.files || typeof payload.files !== 'object' || Array.isArray(payload.files)) {
+    throw new AppError(ERR.PARSE_FAILED, '备份文件格式不对', '不是本应用生成的用户数据备份');
+  }
+  for (const [name, entry] of Object.entries(payload.files)) {
+    if (!isUserDataName(name)) {
+      throw new AppError(ERR.PARSE_FAILED, '备份包含范围外的数据，拒绝恢复', name);
+    }
+    if (entry && entry.kind === 'dir' && entry.files && typeof entry.files === 'object') {
+      for (const rel of Object.keys(entry.files)) {
+        if (rel.startsWith('/') || rel.split('/').includes('..')) {
+          throw new AppError(ERR.PARSE_FAILED, '备份包含非法路径，拒绝恢复', rel);
+        }
+      }
+    } else if (!entry || entry.kind !== 'file' || typeof entry.data !== 'string') {
+      throw new AppError(ERR.PARSE_FAILED, '备份内容损坏，拒绝恢复', name);
+    }
+  }
+}
+
+/** 解压写回 Rime 目录（调用方负责先停输入法）。 */
+function applyPayload(payload) {
+  fs.mkdirSync(paths.RIME_DIR, { recursive: true });
+  for (const [name, entry] of Object.entries(payload.files)) {
+    const dest = path.join(paths.RIME_DIR, name);
+    if (entry.kind === 'dir') {
+      fs.mkdirSync(dest, { recursive: true });
+      for (const [rel, data] of Object.entries(entry.files)) {
+        const file = path.join(dest, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, Buffer.from(data, 'base64'));
+      }
+    } else {
+      fs.writeFileSync(dest, Buffer.from(entry.data, 'base64'));
+    }
+  }
+}
+
+/** 恢复前关掉鼠须管：*.userdb 是 LevelDB，输入法开着时写回可能损坏。 */
+async function stopSquirrel(ctx) {
+  const ps = await exec.run('ps', ['-axo', 'pid=,command='], { timeoutMs: 15_000 });
+  const pids = String(ps.stdout || '').split('\n')
+    .map((line) => /^\s*(\d+)\s+(.+)$/.exec(line))
+    .filter((m) => m && m[2].trim() === paths.SQUIRREL_BIN)
+    .map((m) => Number(m[1]));
+  for (const pid of pids) {
+    try { process.kill(pid, 'SIGTERM'); ctx.log('info', `已关闭鼠须管（pid ${pid}）`); }
+    catch { /* 已退出 */ }
+  }
+  if (!pids.length) ctx.log('info', '鼠须管当前没在运行，无需关闭');
+}
+
+async function readConfig(ctx) {
+  const cfg = store.readWebdav();
+  if (!cfg.url) {
+    throw new AppError(DAV_ERR.CONFIG, '请先填写 WebDAV 服务器地址');
+  }
+  return cfg;
+}
+
+/** WebDAV 列表查询（GET /api/webdav/backups）。 */
+async function webdavList() {
+  const cfg = store.readWebdav();
+  if (!cfg.url) return { configured: false, count: 0, items: [] };
+  const { count, items } = await webdav.listBackups(cfg, { timeoutMs: 15_000 });
+  return {
+    configured: true,
+    count,
+    items: items.map((it) => ({ name: it.name, lastModified: it.lastModified, size: it.size })),
+  };
+}
+
+/** 上传一份用户数据到 WebDAV，返回备份文件名。
+ *  名字只精确到秒：同一秒内连传两次会覆盖云端旧备份（恢复前备份尤其危险），所以先查重再传。 */
+async function uploadNow(ctx, cfg, avoidName = null) {
+  const payload = collectPayload();
+  let name = webdav.buildBackupName();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const { items } = await webdav.listBackups(cfg, { signal: ctx.signal });
+    if (name !== avoidName && !items.some((it) => it.name === name)) break;
+    await new Promise((resolve) => { setTimeout(resolve, 1_100); });
+    name = webdav.buildBackupName();
+  }
+  ctx.log('info', `待上传：${name}（${Object.keys(payload.files).length} 项用户数据）`);
+  await webdav.ensureCollection(cfg, webdav.remoteDirUrl(cfg), { signal: ctx.signal });
+  await webdav.uploadBackup(cfg, name, JSON.stringify(payload), { signal: ctx.signal });
+  ctx.log('ok', `已上传到 WebDAV：${name}`);
+  return name;
+}
+
+const actions = {
+  /** 备份到 WebDAV：只收集自造词 / 词频 / 手动排序 / 自定义短语表。 */
+  webdav_backup: {
+    title: '备份到 WebDAV',
+    destructive: false,
+    steps: () => {
+      let cfgRef = null;
+      return [
+        {
+          id: 'config', title: '检查 WebDAV 配置',
+          run: async (ctx) => {
+            cfgRef = await readConfig(ctx);
+            ctx.log('info', `服务器：${webdav.remoteDirUrl(cfgRef)}`);
+          },
+        },
+        {
+          id: 'upload', title: '上传用户数据',
+          run: async (ctx) => { await uploadNow(ctx, cfgRef); },
+        },
+      ];
+    },
+  },
+
+  /** 从 WebDAV 恢复：校验 → 恢复前再传一份当前数据 → 停输入法 → 写回 → 部署。 */
+  webdav_restore: {
+    title: '从 WebDAV 恢复',
+    destructive: true,
+    steps: (params) => {
+      let cfgRef = null;
+      let payloadRef = null;
+      const name = String(params.name || '');
+      return [
+        {
+          id: 'guard', title: '校验备份文件',
+          run: async (ctx) => {
+            if (!webdav.isAllowedBackupName(name)) {
+              throw new AppError(DAV_ERR.NAME, '备份文件名不合法', name);
+            }
+            cfgRef = await readConfig(ctx);
+            const text = await webdav.downloadBackup(cfgRef, name, { signal: ctx.signal });
+            payloadRef = JSON.parse(text);
+            validatePayload(payloadRef);
+            ctx.log('ok', `校验通过：${name}（${Object.keys(payloadRef.files).length} 项）`);
+          },
+        },
+        {
+          id: 'prebackup', title: '先把当前数据也传上云',
+          run: async (ctx) => {
+            if (userDataNames().length) await uploadNow(ctx, cfgRef, name);
+            else ctx.log('info', '当前没有用户数据，跳过恢复前备份');
+          },
+        },
+        {
+          id: 'stop', title: '关闭鼠须管',
+          run: async (ctx) => { await stopSquirrel(ctx); },
+        },
+        {
+          id: 'apply', title: '写回用户数据',
+          run: async (ctx) => {
+            applyPayload(payloadRef);
+            ctx.log('ok', '已写回：自造词 / 词频 / 手动排序 / 自定义短语表');
+          },
+        },
+        {
+          id: 'deploy', title: '重新部署',
+          run: async (ctx) => { await deployRime(ctx); },
+        },
+      ];
+    },
+  },
+
+  /** 删除云端备份记录。 */
+  webdav_delete: {
+    title: '删除 WebDAV 备份',
+    destructive: true,
+    steps: (params) => {
+      let cfgRef = null;
+      const name = String(params.name || '');
+      return [
+        {
+          id: 'guard', title: '校验文件名',
+          run: async (ctx) => {
+            if (!webdav.isAllowedBackupName(name)) throw new AppError(DAV_ERR.NAME, '备份文件名不合法');
+            cfgRef = await readConfig(ctx);
+            ctx.log('ok', `待删除：${name}`);
+          },
+        },
+        {
+          id: 'delete', title: '删除远程备份（DELETE）',
+          run: async (ctx) => {
+            await webdav.deleteBackup(cfgRef, name, { signal: ctx.signal });
+            ctx.log('ok', `已请求删除：${name}`);
+          },
+        },
+        {
+          id: 'verify', title: '确认已删除',
+          run: async (ctx) => {
+            const { items } = await webdav.listBackups(cfgRef, { signal: ctx.signal });
+            if (items.some((it) => it.name === name)) {
+              throw new AppError(ERR.CMD_FAILED, '删除后该文件仍存在，请检查服务器行为');
+            }
+            ctx.log('ok', '远程已确认删除');
+          },
+        },
+      ];
+    },
+  },
+};
+
+export default {
+  id: 'backup',
+  actions,
+  queries: { webdavList },
+};

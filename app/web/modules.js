@@ -31,6 +31,14 @@ export const MODULES = Object.freeze([
     backend: 'libretv.js',
   },
   {
+    id: 'backup',          // 后端注册表键与 runTask('backup', …) 用这个
+    viewId: 'backups',     // 前端路由 #/backups
+    title: '备份中心',
+    icon: 'backups',
+    view: './views/backups.js',
+    backend: 'backup.js',
+  },
+  {
     // 没有独立页面、也不占侧边栏：入口是**顶栏**的版本号胶囊（见 app.js 的 initUpdateChip）。
     id: 'selfupdate',
     title: 'MacKit 自更新',

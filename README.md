@@ -8,6 +8,7 @@ macOS 日常维护工具箱：本地 Node 服务 + 网页界面，点鼠标就�
 | --- | --- |
 | **系统初始化** | 设置 Git 全局项、把 GitHub Token 存进钥匙串 |
 | **Rime 输入法** | 装 / 更新万象拼音（官方整包）与雾凇拼音（跟 main 分支），两套可并存切换，换皮肤布局 |
+| **备份中心** | 把 Rime 用户数据（自造词 / 词频 / 自定义短语）备份到自己的 WebDAV，换机一键恢复 |
 | **应用解隔离** | 批量去掉 App 的 quarantine 标记（解决「已损坏 / 打不开」） |
 | **LibreTV** | 下载官方预构建包并常驻运行（不内置任何点播源） |
 
@@ -48,7 +49,7 @@ git clone https://github.com/Giaosm/MacKit.git
 
 ## 数据在哪
 
-都在 `~/.mackit/`：`runtime.json`（端口 / pid）、`logs/`、`history/`、`cache/`、`server.out`（服务日志）、`app-launch.log`（启动记录，启动失败先看它）。
+都在 `~/.mackit/`：`runtime.json`（端口 / pid）、`logs/`、`history/`、`cache/`、`server.out`（服务日志）、`app-launch.log`（启动记录，启动失败先看它）、`webdav.json`（WebDAV 凭据，600）。
 
 安装只写两处：`/Applications/MacKit.app` 和 `~/.mackit/`。
 
