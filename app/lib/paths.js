@@ -28,9 +28,15 @@ export const RIME_SQUIRREL = path.join(RIME_DIR, 'squirrel.yaml');
 export const RIME_BUILD_SQUIRREL = path.join(RIME_DIR, 'build', 'squirrel.yaml');
 export const RIME_BUILD_DEFAULT = path.join(RIME_DIR, 'build', 'default.yaml');
 export const RIME_DEFAULT_CUSTOM = path.join(RIME_DIR, 'default.custom.yaml');
-export const SQUIRREL_BIN = '/Library/Input Methods/Squirrel.app/Contents/MacOS/Squirrel';
+export const SQUIRREL_APP = '/Library/Input Methods/Squirrel.app';
+export const SQUIRREL_PLIST = path.join(SQUIRREL_APP, 'Contents', 'Info.plist');
+export const SQUIRREL_BIN = path.join(SQUIRREL_APP, 'Contents', 'MacOS', 'Squirrel');
+/** librime 插件目录（官方 pkg 里在 Contents/Frameworks/rime-plugins） */
+export const SQUIRREL_PLUGINS = path.join(SQUIRREL_APP, 'Contents', 'Frameworks', 'rime-plugins');
+/** librime-lua 插件：万象的处理器/翻译器全是 lua，缺它整包跑不起来 */
+export const SQUIRREL_LUA = path.join(SQUIRREL_PLUGINS, 'librime-lua.dylib');
 /** 打包版参数与 librime 上游不同（-e <dict> <out>），且以 cwd 作用户目录 */
-export const RIME_DICT_MANAGER = '/Library/Input Methods/Squirrel.app/Contents/MacOS/rime_dict_manager';
+export const RIME_DICT_MANAGER = path.join(SQUIRREL_APP, 'Contents', 'MacOS', 'rime_dict_manager');
 
 // 自身（自更新）
 export const REPO_DIR = path.resolve(APP_DIR, '..');

@@ -346,10 +346,50 @@ function runNet(ctx, desc, bin, args, extra = {}) {
   return exec.runLogged(ctx, desc, bin, args, { timeoutMs: NET_TIMEOUT, ...extra });
 }
 
+// —— 运行环境：Squirrel（鼠须管）本体 ——
+// 万象的处理器 / 翻译器 / 滤镜几乎全是 lua，所以只判「装没装」不够：
+// 老版本不带 librime-lua，文件铺进去也只会部署失败或静默不生效。
+const SQUIRREL_DOWNLOAD = 'https://rime.im/download';
+
+/** Squirrel 是否已安装（看可执行文件）。 */
+const squirrelInstalled = () => paths.exists(paths.SQUIRREL_BIN);
+/** 该版本是否带 lua 扩展：true / false / null（插件目录都没有 = 判断不了，不拦）。 */
+function squirrelLuaState() {
+  if (!paths.exists(paths.SQUIRREL_PLUGINS)) return null;
+  return paths.exists(paths.SQUIRREL_LUA);
+}
+
+/** 读 Squirrel 版本：官方 pkg（1.1.2）只填 CFBundleVersion，CFBundleShortVersionString 缺失，故按序兜底。读不到 → null。 */
+function squirrelVersion() {
+  const text = readTextSafe(paths.SQUIRREL_PLIST);
+  if (text === null) return null;
+  const pick = (k) => {
+    const m = new RegExp(`<key>${k}</key>\\s*<string>([^<]+)</string>`).exec(text);
+    return m ? m[1].trim() : null;
+  };
+  return pick('CFBundleShortVersionString') || pick('CFBundleVersion');
+}
+
+/** 安装万象前的硬前置：Squirrel 必须在位、且带 lua。缺一样铺进 Rime 目录都不会生效。 */
+function requireSquirrel(ctx) {
+  if (!squirrelInstalled()) {
+    throw new AppError(ERR.ENV_MISSING, '未安装鼠须管（Squirrel）',
+      `万象拼音需要由鼠须管加载。先安装：brew install --cask squirrel-app，或从 ${SQUIRREL_DOWNLOAD} 下载；`
+      + '装完到「系统设置 → 键盘 → 输入法」添加「鼠须管」，再回来安装万象。');
+  }
+  if (squirrelLuaState() === false) {
+    throw new AppError(ERR.ENV_MISSING, '当前鼠须管不带 lua 扩展',
+      '万象的处理器全部依赖 librime-lua，请升级到较新版本的鼠须管（0.16 或更新）后重试：'
+      + SQUIRREL_DOWNLOAD);
+  }
+  const ver = squirrelVersion();
+  ctx.log('ok', `鼠须管${ver ? ` ${ver}` : ''}（已带 lua 扩展）`);
+  ctx.log('info', '若系统输入法里还没有它：系统设置 → 键盘 → 输入法 → 编辑 → ＋ → 中文（简体）→ 鼠须管');
+}
+
 /** deploy_rime：存在可执行则 `Squirrel --reload`，否则提示手动重新部署。 */
-/** 调 Squirrel 重新部署（备份中心恢复配置后也用同一条）：没装 Squirrel 只提示，不算失败。 */
 export async function deployRime(ctx) {
-  if (!paths.exists(paths.SQUIRREL_BIN)) {
+  if (!squirrelInstalled()) {
     ctx.log('warn', '未找到 Squirrel 可执行文件，请手动重新部署（点击菜单栏「重新部署」）');
     return;
   }
@@ -403,6 +443,7 @@ function grammarDownloadStep() {
     run: async (ctx) => {
       const target = grammarModelPath();
       const tmp = target + '.download';
+      fs.mkdirSync(paths.RIME_DIR, { recursive: true });   // 全新机器还没有 Rime 目录
       let moved = false;
       try {
         ctx.log('info', `开始下载：${GRAMMAR_MODEL_URL}`);
@@ -628,8 +669,9 @@ const actions = {
       const edition = WANXIANG_EDITIONS[editionId];
       return [
         {
-          id: 'check', title: '检查 Rime 目录',
+          id: 'check', title: '检查运行环境',
           run: async (ctx) => {
+            requireSquirrel(ctx);                 // 没装 / 不带 lua → 直接停，别铺一堆没用的文件
             fs.mkdirSync(paths.RIME_DIR, { recursive: true });
             fs.mkdirSync(paths.CACHE_DIR, { recursive: true });
             // 清掉以前中断留下的临时目录（只认自己建的 wanxiang-<数字>，别的不碰）
@@ -695,7 +737,10 @@ const actions = {
   install_grammar: {
     title: '安装/更新万象模型',
     destructive: false,
-    steps: () => [grammarDownloadStep()],
+    steps: () => [
+      { id: 'check', title: '检查运行环境', run: async (ctx) => { requireSquirrel(ctx); } },
+      grammarDownloadStep(),
+    ],
   },
 
   /** 应用外观（皮肤 / 布局）——危险操作：写 squirrel.custom.yaml（confirm:true） */
@@ -777,15 +822,19 @@ function statusSnapshot() {
   const wanxiangSchema = wanxiangInstalledSchema();
   const mainSchemaExists = !!wanxiangSchema;
   const wanxiangVer = wanxiangVersion();
-  const squirrelDeployable = paths.exists(paths.SQUIRREL_BIN);
+  const squirrelDeployable = squirrelInstalled();
+  const squirrelLua = squirrelLuaState();
+  const squirrelVer = squirrelVersion();
 
   // 与「应用外观」预览同源（lib/rime-appearance.js，跳过注释行）
   const appearance = parseRimeAppearance(paths.readTextSafe(paths.RIME_CUSTOM));
 
   return {
-    status: (dirExists && mainSchemaExists && squirrelDeployable) ? 'ok' : 'warn',
+    status: (dirExists && mainSchemaExists && squirrelDeployable && squirrelLua !== false) ? 'ok' : 'warn',
     dirExists,
     dir: paths.RIME_DIR,
+    squirrelLua,
+    squirrelVersion: squirrelVer,
     mainSchemaExists,
     wanxiangSchema,
     wanxiangVersion: wanxiangVer,

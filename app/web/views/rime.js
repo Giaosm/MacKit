@@ -93,7 +93,8 @@ export default {
       const lights = [
         ['Rime 目录', !!s.dirExists, s.rimeDir || '~/Library/Rime'],
         ['主方案', !!s.mainSchemaExists, s.wanxiangSchema || 'wanxiang'],
-        ['Squirrel', !!s.squirrelDeployable, s.squirrelBin || '未找到可执行'],
+        ['Squirrel', !!(s.squirrelDeployable && s.squirrelLua !== false),
+          !s.squirrelDeployable ? '未安装' : (s.squirrelVersion ? `v${s.squirrelVersion}` : '版本未知') + (s.squirrelLua === false ? ' · 不带 lua' : '')],
       ];
       // 三件套（目录 / 主方案 / Squirrel）：一格里「灯 + 名称 + 路径」，
       // 不再用 row--between 把名称和路径拉到卡片两端
@@ -113,6 +114,8 @@ export default {
         ]),
         el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入法里按 F4 或 Ctrl+~ 切换方案。' }),
         gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到万象拼音，请先在下面「万象拼音」里安装。' }) : null,
+        !s.squirrelDeployable ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未安装鼠须管（Squirrel）：万象拼音需要它来加载。brew install --cask squirrel-app，或从 rime.im/download 下载。' }) : null,
+        s.squirrelDeployable && s.squirrelLua === false ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '当前鼠须管不带 lua 扩展，万象的处理器跑不起来，请升级到较新版本。' }) : null,
       ]), { light: allOk ? 'ok' : 'warn', extra: src });
     }
 
@@ -175,9 +178,12 @@ export default {
         on: { change: (e) => { S.wanxiangEdition = e.target.value; render(); } },
       }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
 
+      // 鼠须管不在位（或没带 lua）时装了也加载不了，直接锁按钮
+      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
       const installBtn = el('button', {
         class: 'btn' + ((!installed || upd) ? ' btn--primary' : ''),
         type: 'button',
+        disabled: !envOk,
         text: !installed ? '⬇ 安装万象拼音' : (upd ? '⬆ 更新万象拼音' : '重新安装'),
         title: !installed
           ? '下载整包并铺进 ~/Library/Rime，装完自动重新部署'
@@ -210,6 +216,12 @@ export default {
         el('div', { class: 'row' }, [sel, installBtn, checkBtn]),
         stateLine,
         notActive,
+        !envOk ? el('div', {
+          class: 'warn-box', style: 'margin-top:var(--space-2)',
+          text: st.squirrelDeployable
+            ? '当前鼠须管不带 lua 扩展，万象跑不起来：请先升级到较新版本。'
+            : '需要先安装鼠须管（Squirrel）：brew install --cask squirrel-app，或从 rime.im/download 下载。',
+        }) : null,
         wanxiangUpstreamLine(),
         el('div', { class: 'muted section', text: '下载后解压进 ~/Library/Rime，装完自动重新部署，压缩包不留。' }),
         el('div', { class: 'muted', text: '你的 *.custom.yaml 与 *.userdb 不会被覆盖，其余同名文件直接覆盖。' }),

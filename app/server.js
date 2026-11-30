@@ -334,6 +334,8 @@ async function handleApi(req, res, url) {
       wanxiangVersion: r.wanxiangVersion || null,
       squirrelDeployable: !!r.squirrelDeployable,
       squirrelBin: r.squirrelPath || null,
+      squirrelVersion: r.squirrelVersion || null,
+      squirrelLua: (r.squirrelLua === null || r.squirrelLua === undefined) ? null : !!r.squirrelLua,
       currentSkin: r.currentSkin || null,
       currentLayout: r.currentLayout || null,
       currentOrientation: r.currentOrientation || null,

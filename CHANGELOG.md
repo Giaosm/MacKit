@@ -16,6 +16,10 @@
 - 方案选单兜底：若 `default.custom.yaml` 用 patch 覆盖了 `schema_list`（会整段盖掉包内 default.yaml，表现为「装完一点变化都没有」），
   同步把万象插到首位，并清掉指向不存在方案的死条目。
 - 主方案判定、状态接口、备份收集/恢复都只认万象；恢复时若本机没装万象会提示先装。
+- 安装前校验运行环境：Squirrel 未安装 → 直接拦下并给出下载 / 添加到输入法的步骤；
+  插件目录里没有 `librime-lua.dylib`（万象的 lua 依赖，官方 pkg 位于 `Contents/Frameworks/rime-plugins/`）也拦下
+  （目录不存在时判不了，只提示不拦）。状态卡改为显示 Squirrel 版本，缺环境时「安装万象拼音」按钮锁灰；
+  模型下载同样先校验，并自建 Rime 目录。
 
 ### 移除「音乐下载」模块（2026-10-09）
 - 删除 `lib/music.js`、`lib/music/`（bridge.py / sources / session / stream / env / ndjson）、`web/views/music.js`，
