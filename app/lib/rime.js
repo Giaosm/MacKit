@@ -661,21 +661,27 @@ function grammarDownloadStep() {
 const WANXIANG_RELEASE_API = 'https://api.github.com/repos/amzxyz/rime-wanxiang/releases/latest';
 const WANXIANG_LATEST_PAGE = 'https://github.com/amzxyz/rime-wanxiang/releases/latest';
 const WANXIANG_DOWNLOAD_BASE = 'https://github.com/amzxyz/rime-wanxiang/releases/download';
-/** 四种官方发行 + 两种双拼辅助码包（都是独立整包，只有主方案 id 不同） */
 const WANXIANG_EDITIONS = Object.freeze({
-  base: { file: 'rime-wanxiang-base.zip', label: 'Base 完整标准版（全拼 + 双拼，推荐）', schema: 'wanxiang' },
-  lite: { file: 'rime-wanxiang-lite.zip', label: 'Lite 轻量版（裁掉重型 Lua 功能）', schema: 'wanxiang_lite' },
-  pure: { file: 'rime-wanxiang-pure.zip', label: 'Pure 兼容版（不含 Lua，老系统用）', schema: 'wanxiang_pure' },
-  flypy: { file: 'rime-wanxiang-flypy-fuzhu.zip', label: 'Pro 小鹤双拼 + 辅助码', schema: 'wanxiang_pro' },
-  zrm: { file: 'rime-wanxiang-zrm-fuzhu.zip', label: 'Pro 自然码双拼 + 辅助码', schema: 'wanxiang_pro' },
+  base: { file: 'rime-wanxiang-base.zip', label: 'Base 完整标准版', schema: 'wanxiang' },
+  lite: { file: 'rime-wanxiang-lite.zip', label: 'Lite 轻量现代版', schema: 'wanxiang_lite' },
+  pure: { file: 'rime-wanxiang-pure.zip', label: 'Pure 原生兼容版', schema: 'wanxiang_pure' },
+  zrm: { file: 'rime-wanxiang-zrm-fuzhu.zip', label: 'Pro 自然码辅助', schema: 'wanxiang_pro' },
+  flypy: { file: 'rime-wanxiang-flypy-fuzhu.zip', label: 'Pro 小鹤辅助', schema: 'wanxiang_pro' },
+  wx: { file: 'rime-wanxiang-wx-fuzhu.zip', label: 'Pro 万象辅助', schema: 'wanxiang_pro' },
+  shouyou: { file: 'rime-wanxiang-shouyou-fuzhu.zip', label: 'Pro 首右辅助', schema: 'wanxiang_pro' },
+  shyplus: { file: 'rime-wanxiang-shyplus-fuzhu.zip', label: 'Pro 首右+辅助', schema: 'wanxiang_pro' },
+  tiger: { file: 'rime-wanxiang-tiger-fuzhu.zip', label: 'Pro 虎码首末辅助', schema: 'wanxiang_pro' },
+  moqi: { file: 'rime-wanxiang-moqi-fuzhu.zip', label: 'Pro 墨奇辅助', schema: 'wanxiang_pro' },
+  wubi: { file: 'rime-wanxiang-wubi-fuzhu.zip', label: 'Pro 五笔前2辅助', schema: 'wanxiang_pro' },
+  hanxin: { file: 'rime-wanxiang-hanxin-fuzhu.zip', label: 'Pro 汉心辅助', schema: 'wanxiang_pro' },
 });
 /** 主方案只可能是这几个之一；其余 wanxiang_*（reverse / english / abbrev / mixedcode / phrase）是依赖方案 */
 const WANXIANG_SCHEMA_IDS = Object.freeze(['wanxiang', 'wanxiang_pro', 'wanxiang_lite', 'wanxiang_pure']);
 const WANXIANG_SCHEMA_NAMES = Object.freeze({
-  wanxiang: '万象拼音（Base）',
-  wanxiang_pro: '万象拼音（Pro 辅助码）',
-  wanxiang_lite: '万象拼音（Lite）',
-  wanxiang_pure: '万象拼音（Pure）',
+  wanxiang: '万象拼音 Base',
+  wanxiang_pro: '万象拼音 Pro',
+  wanxiang_lite: '万象拼音 Lite',
+  wanxiang_pure: '万象拼音 Pure',
 });
 /** 安装时绝不覆盖的根级文件：用户补丁、用户词典/词频、语法模型、Rime 安装信息、
  *  以及用户手动加的自定义短语表（万象 custom_phrase.dict.yaml / 雾凇 custom_phrase.txt）。
@@ -688,6 +694,11 @@ const rimePath = (name) => path.join(paths.RIME_DIR, name);
 /** 本地版本（包内 version.txt，形如 `18.2.1`）。 */
 function wanxiangVersion() {
   const t = readTextSafe(rimePath('version.txt'));
+  return t ? (t.trim() || null) : null;
+}
+
+function readWanxiangEdition() {
+  const t = readTextSafe(paths.WANXIANG_EDITION);
   return t ? (t.trim() || null) : null;
 }
 
@@ -899,14 +910,14 @@ const RICE_SKIP_RE = /^(?:\.github|others|build)(?:\/|$)|^(?:\.gitignore|AGENTS\
 const RICE_BASELINE = path.join(paths.CACHE_DIR, 'rime-ice-install.json');
 /** 可选主方案；melt_eng / radical_pinyin / t9 是依赖方案，不进选单 */
 const RICE_SCHEMA_NAMES = Object.freeze({
-  rime_ice: '雾凇拼音（全拼，推荐）',
-  double_pinyin: '雾凇 · 自然码双拼',
-  double_pinyin_flypy: '雾凇 · 小鹤双拼',
-  double_pinyin_mspy: '雾凇 · 微软双拼',
-  double_pinyin_sogou: '雾凇 · 搜狗双拼',
-  double_pinyin_abc: '雾凇 · 智能ABC 双拼',
-  double_pinyin_jiajia: '雾凇 · 拼音加加双拼',
-  double_pinyin_ziguang: '雾凇 · 紫光双拼',
+  rime_ice: '雾凇拼音（全拼）',
+  double_pinyin: '自然码双拼',
+  double_pinyin_flypy: '小鹤双拼',
+  double_pinyin_mspy: '微软双拼',
+  double_pinyin_sogou: '搜狗双拼',
+  double_pinyin_abc: '智能 ABC 双拼',
+  double_pinyin_jiajia: '拼音加加双拼',
+  double_pinyin_ziguang: '紫光双拼',
 });
 const RICE_SCHEMA_IDS = Object.freeze(Object.keys(RICE_SCHEMA_NAMES));
 
@@ -969,7 +980,8 @@ const DEPLOY_STEP = { id: 'deploy', title: '重新部署', run: async (ctx) => {
 
 function pickWanxiangEdition(wanted) {
   const key = String(wanted == null ? '' : wanted).trim();
-  return WANXIANG_EDITIONS[WANXIANG_EDITIONS[key] ? key : 'base'];
+  const id = WANXIANG_EDITIONS[key] ? key : 'base';
+  return { id, ...WANXIANG_EDITIONS[id] };
 }
 
 function pickRiceSchema(wanted) {
@@ -1068,6 +1080,14 @@ const actions = {
               fs.rmSync(dir, { recursive: true, force: true });
               ctx.log('info', '压缩包与解压残留已清理');
             }
+          },
+        },
+        {
+          id: 'edition', title: '记录发行版',
+          run: async (ctx) => {
+            paths.ensureDirs();
+            paths.writeText(paths.WANXIANG_EDITION, edition.id);
+            ctx.log('ok', `已记录发行版：${edition.label}`);
           },
         },
         // 方案选单归属：包的 default.yaml 已接管，但用户自带的 default.custom.yaml 可能整段盖掉它
@@ -1365,18 +1385,24 @@ function statusSnapshot() {
 async function queryAppearance() {
   // installed=在选单里；ready=本地文件齐全
   const listed = new Set(listedSchemas());
+  const recorded = readWanxiangEdition();
   const isInstalled = (schema) => listed.has(schema) && paths.exists(rimePath(schema + '.schema.yaml'));
+  // Pro 各包共用 wanxiang_pro，用安装时记录的 id 区分；没记录时保持旧行为
+  const editionMatches = (id, schema) => schema !== 'wanxiang_pro' || !recorded || recorded === id;
   return {
     status: statusSnapshot(),
     current: readCurrentAppearance(),
     currentSchema: readCurrentSchema(),
     layouts: LAYOUTS.map((l) => ({ ...l })),
     grammarModels: readGrammarModels(),
-    wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => ({
-      id, label: e.label, schema: e.schema,
-      installed: isInstalled(e.schema),
-      ready: paths.exists(rimePath(e.schema + '.schema.yaml')),
-    })),
+    wanxiangEditions: Object.entries(WANXIANG_EDITIONS).map(([id, e]) => {
+      const match = editionMatches(id, e.schema);
+      return {
+        id, label: e.label, schema: e.schema,
+        installed: match && isInstalled(e.schema),
+        ready: match && paths.exists(rimePath(e.schema + '.schema.yaml')),
+      };
+    }),
     riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({
       id, label, installed: isInstalled(id),
       ready: paths.exists(RICE_BASELINE) && paths.exists(rimePath(id + '.schema.yaml')),

@@ -19,6 +19,8 @@ export const RUNTIME_JSON = path.join(MACKIT_DIR, 'runtime.json');
 export const LOGS_DIR = path.join(MACKIT_DIR, 'logs');
 export const HISTORY_DIR = path.join(MACKIT_DIR, 'history');
 export const WEBDAV_JSON = path.join(MACKIT_DIR, 'webdav.json');
+/** 已安装的万象发行版 id（Pro 各包主方案同为 wanxiang_pro，靠它区分辅助码版本） */
+export const WANXIANG_EDITION = path.join(MACKIT_DIR, 'wanxiang-edition');
 export const CACHE_DIR = path.join(MACKIT_DIR, 'cache');
 
 // Rime
