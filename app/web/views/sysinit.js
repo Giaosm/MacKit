@@ -26,7 +26,7 @@ export default {
       head.append(
         el('div', {}, [
           el('h1', { text: '系统初始化' }),
-          el('div', { class: 'muted', text: 'Git 全局配置与 GitHub 凭据。出网由系统层（如 Shadowrocket 的 TUN）分流。' }),
+          el('div', { class: 'muted', text: 'Git 全局配置与 GitHub 凭据。出网自动跟随 macOS 系统代理；只开 TUN 时直接走虚拟网卡。' }),
         ]),
       );
       body.innerHTML = '';

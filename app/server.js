@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import * as paths from './lib/paths.js';
 import * as store from './lib/store.js';
+import * as proxy from './lib/proxy.js';
 import * as runner from './lib/runner.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
 import { parseReqUrl } from './lib/requrl.js';
@@ -755,6 +756,8 @@ async function main() {
     writeRuntime(currentPort);
     log(`已在 http://${paths.LOOPBACK}:${currentPort} 启动（pid ${process.pid}）`
       + (currentPort !== paths.DEFAULT_PORT ? `  ⚠ ${paths.DEFAULT_PORT} 被占用，已顺延` : ''));
+    // 出网通道只影响 curl / git 子进程（WebDAV 走 node:https，不读环境变量）
+    log(`出网通道：${proxy.describe()}`);
   });
 
   server.listen(port, paths.LOOPBACK);

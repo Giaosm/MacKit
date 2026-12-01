@@ -1,10 +1,13 @@
-// MacKit · 执行层（唯一子进程出口）
+// MacKit · 执行层（子进程出口）
+//   例外：lib/proxy.js 用 spawnSync 同步读一次 `scutil --proxy`（只读、参数固定、无用户输入，
+//   且 buildEnv 是同步函数），不经过这里的异步通道。
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as paths from './paths.js';
 import * as store from './store.js';
+import * as proxy from './proxy.js';
 
 export const ERR = Object.freeze({
   ENV_MISSING: 'ENV_MISSING',
@@ -183,11 +186,19 @@ function buildEnv(opts) {
     for (const k of Object.keys(env)) {
       if (k.startsWith('BASH_FUNC_')) delete env[k];
     }
-  }
-
-  if (!replace) {
-    // 只清掉宿主代理变量：出网交给系统层（Shadowrocket TUN），本层不注入任何代理。
+    // 先清掉宿主 shell 里可能残留的失效代理，再注入**我们自己探测到的那一条**：
+    // 开着系统代理（Clash Verge Rev / Shadowrocket 的「系统代理」）就走它，
+    // 只开 TUN 时探测为空、这里不注入，流量交给虚拟网卡。详见 lib/proxy.js。
     stripProxyEnv(env);
+    const px = proxy.current();
+    if (px) {
+      env.http_proxy = px.http;
+      env.https_proxy = px.https;
+      env.all_proxy = px.all;
+      // 回环直连：curl / git / 子进程里的 Node 都认这两个写法
+      env.no_proxy = px.noProxy;
+      env.NO_PROXY = px.noProxy;
+    }
   }
   // 显式追加的环境变量优先级最高
   if (opts.env) {

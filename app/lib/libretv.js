@@ -7,6 +7,7 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import * as paths from './paths.js';
 import * as exec from './exec.js';
+import * as proxy from './proxy.js';
 
 const { ERR, AppError } = exec;
 
@@ -312,7 +313,9 @@ async function prepareVersion(ctx, rel) {
         ['-fsSL', '--retry', '2', '--max-time', '1800', '-o', tmp, rel.asset.url]);
     } catch (err) {
       throw new AppError(ERR.NET_UNREACHABLE, '下载失败',
-        err && err.detail ? err.detail : '请确认代理（如 Shadowrocket 的 TUN）已开启、节点可用后重试');
+        err && err.detail
+          ? err.detail
+          : `当前出网通道：${proxy.describe()}；请确认代理 / TUN 可用后重试`);
     }
     const size = (() => { try { return fs.statSync(tmp).size; } catch { return 0; } })();
     if (!size) throw new AppError(ERR.IO_ERROR, '下载得到的文件为空', tmp);

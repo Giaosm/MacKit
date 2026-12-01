@@ -468,7 +468,7 @@ export default {
 
     // 动作
     const ACTION_TEXT = {
-      install: { title: '安装 LibreTV？', body: '会从 GitHub 下载官方 standalone 包（约 9MB）并解压到 ~/.mackit/libretv/。下载是否走代理由系统层（如 Shadowrocket 的 TUN）决定。', confirmLabel: '安装' },
+      install: { title: '安装 LibreTV？', body: '会从 GitHub 下载官方 standalone 包（约 9MB）并解压到 ~/.mackit/libretv/。下载自动跟随 macOS 系统代理；只开 TUN 时走虚拟网卡。', confirmLabel: '安装' },
       start: null,
       stop: { title: '停止 LibreTV？', body: '正在播放的页面会立刻断开，需要重新打开。', confirmLabel: '停止' },
       restart: { title: '重启 LibreTV？', body: '服务会中断几秒，浏览器里的页面需要刷新。', confirmLabel: '重启' },

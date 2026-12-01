@@ -116,6 +116,8 @@ export const OSASCRIPT_BIN = firstExisting(['/usr/bin/osascript'], '/usr/bin/osa
 /** 只用于 `open <目录>`，参数数组调用，不拼 shell */
 export const OPEN_BIN = firstExisting(['/usr/bin/open'], '/usr/bin/open');
 export const CURL_BIN = firstExisting(['/usr/bin/curl'], '/usr/bin/curl');
+/** 读 macOS 系统代理设置（`scutil --proxy`，只读查询） */
+export const SCUTIL_BIN = firstExisting(['/usr/sbin/scutil'], '/usr/sbin/scutil');
 export const SPCTL_BIN = firstExisting(['/usr/sbin/spctl'], '/usr/sbin/spctl');
 export const SIPS_BIN = firstExisting(['/usr/bin/sips'], '/usr/bin/sips');
 /** pid 会被系统复用，发信号前必须核对命令行 */
