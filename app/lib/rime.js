@@ -2,6 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import * as paths from './paths.js';
 import * as exec from './exec.js';
 import { parseRimeAppearance } from './rime-appearance.js';
@@ -619,6 +620,91 @@ function syncBuiltGrammar(schema, enabled) {
   return true;
 }
 
+// —— 万象模型下载：断点续传 + 完整性校验 ——
+// 为什么不用 curl 的 --retry：它对退出码 18（传输中断）不生效，只有 --retry-all-errors 才重试；
+// 而且每次重试都得按「当前已有多少字节」重新算续传起点，交给外层循环更可控。
+const GRAMMAR_DL_ROUNDS = 8;              // 单个任务内最多续传轮数
+const GRAMMAR_DL_MIN_GAIN = 1024 * 1024;  // 两轮之间至少多下 1MB 才算有进展
+
+const mbText = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+function fileSizeOf(p) { try { return fs.statSync(p).size; } catch { return 0; } }
+function fileMtimeOf(p) { try { return fs.statSync(p).mtimeMs; } catch { return 0; } }
+
+/** 流式计算 SHA-256（400MB 约 1~2 秒，不占内存）。 */
+function sha256Of(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    fs.createReadStream(file)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('error', reject)
+      .on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/**
+ * 校验下载结果（只比退出码不够：连接被掐断时 curl 可能直接退 0）。返回：
+ *   'ok'      大小与摘要都对
+ *   'short'   还没下完 —— 断点有用，下次续传
+ *   'over'    比上游还大 —— 上游换版或残留错文件，续传没意义
+ *   'corrupt' 大小对但 SHA-256 不符 —— 续传同样救不回来
+ */
+async function verifyModelFile(ctx, file, remote) {
+  const size = fileSizeOf(file);
+  if (!size) return 'short';
+  if (!remote.size) return 'unknown';             // 没有基准就不放行（调用方会直接失败）
+  if (size < remote.size) return 'short';
+  if (size > remote.size) return 'over';
+  const digest = typeof remote.digest === 'string' ? remote.digest : '';
+  if (!digest.startsWith('sha256:')) return 'ok'; // 上游没给摘要：大小一致即认为完整
+  const want = digest.slice(7).toLowerCase();
+  const got = await sha256Of(file);
+  if (got === want) { ctx.log('ok', `SHA-256 校验通过（${got.slice(0, 12)}…）`); return 'ok'; }
+  ctx.log('warn', `SHA-256 不一致：期望 ${want.slice(0, 12)}… / 实际 ${got.slice(0, 12)}…`);
+  return 'corrupt';
+}
+
+/**
+ * 下载 / 续传模型到 tmp，直到大小达到 expected 或判定无进展。
+ * @param {number|null} expected 上游大小；拿不到时只跑一轮，避免整包重复下载
+ */
+async function downloadGrammarModel(ctx, tmp, expected) {
+  // 断点比上游还大 = 上游换过版本（或上次留下的是别的文件），续传只会拼出坏文件 → 作废重下
+  if (expected && fileSizeOf(tmp) > expected) {
+    ctx.log('warn', `已有断点 ${mbText(fileSizeOf(tmp))} 超过上游 ${mbText(expected)}，作废重下`);
+    try { fs.unlinkSync(tmp); } catch { /* 忽略 */ }
+  }
+  let stall = 0;
+  let last = fileSizeOf(tmp);
+  for (let round = 1; round <= GRAMMAR_DL_ROUNDS; round += 1) {
+    const have = fileSizeOf(tmp);
+    if (expected && have >= expected) return;
+    if (have > 0) ctx.log('info', `续传第 ${round} 轮：从 ${mbText(have)} 处继续`);
+    else ctx.log('info', `开始下载：${GRAMMAR_MODEL_URL}`);
+    try {
+      // -C -：curl 按 tmp 现有大小自动发 Range，接着上次的位置往下写
+      await runNet(ctx, '下载万象模型', 'curl',
+        ['-fsSL', '-C', '-', '--max-time', '1700', '-o', tmp, GRAMMAR_MODEL_URL],
+        { timeoutMs: NET_TIMEOUT });
+    } catch (err) {
+      const tail = err && err.detail ? String(err.detail).trim().split('\n').pop() : '';
+      ctx.log('warn', `本轮中断${tail ? `：${tail}` : ''}（已下 ${mbText(fileSizeOf(tmp))}）`);
+    }
+    const now = fileSizeOf(tmp);
+    if (expected && now >= expected) return;
+    if (!expected) return;   // 没有基准就不重试，免得整包重复下
+    if (now - last < GRAMMAR_DL_MIN_GAIN) {
+      stall += 1;
+      if (stall >= 2) {
+        ctx.log('warn', now > 0
+          ? '连续两轮没有进展，停止重试（已下部分保留，下次续传）'
+          : '连续两轮没有进展，停止重试');
+        return;
+      }
+    } else { stall = 0; }
+    last = now;
+  }
+}
+
 /** 安装 / 更新万象模型步骤：直接从 RIME-LMDG 官方 release 下载，不碰任何方案配置。 */
 function grammarDownloadStep() {
   return {
@@ -629,15 +715,53 @@ function grammarDownloadStep() {
       fs.mkdirSync(paths.RIME_DIR, { recursive: true });   // 全新机器还没有 Rime 目录
       let moved = false;
       try {
-        ctx.log('info', `开始下载：${GRAMMAR_MODEL_URL}`);
-        try {
-          await runNet(ctx, '下载万象模型', 'curl',
-            ['-fsSL', '--retry', '2', '--max-time', '1700', '-o', tmp, GRAMMAR_MODEL_URL],
-            { timeoutMs: NET_TIMEOUT });
-        } catch (err) {
-          // 归成 NET_UNREACHABLE（而不是 CMD_FAILED）：界面按它提示「检查网络 / 代理」
-          throw new AppError(ERR.NET_UNREACHABLE, '万象模型下载失败，可稍后重试', err && err.detail);
+        const remote = await fetchGrammarRemote();
+        const expected = remote.size || null;
+        if (!expected) {
+          // 拿不到基准就无法判断「下完没」。宁可这次不更新，也绝不把没校验的文件盖进 Rime：
+          // 之前正是这条降级路径把 48MB 的半成品当成了完整模型。
+          throw new AppError(ERR.NET_UNREACHABLE, '无法获取上游版本信息，已取消本次更新',
+            `${remote.error || '未知原因'}；为避免把未校验的文件装进 Rime，现有模型未被改动`);
         }
+
+        // 上游换过版本时，旧断点的前缀和新文件对不上，续传只会拼出坏文件 → 作废重下
+        if (expected && remote.updatedAt) {
+          const at = Date.parse(remote.updatedAt);
+          if (fileSizeOf(tmp) > 0 && Number.isFinite(at) && fileMtimeOf(tmp) < at - 60_000) {
+            ctx.log('warn', '上游模型已更新，旧下载断点作废，重新下载');
+            try { fs.unlinkSync(tmp); } catch { /* 可能刚好没了 */ }
+          }
+        }
+
+        await downloadGrammarModel(ctx, tmp, expected);
+
+        let size = fileSizeOf(tmp);
+        if (!size) throw new AppError(ERR.IO_ERROR, '下载得到的文件为空', tmp);
+        // 只比退出码不够：连接被掐断时 curl 可能直接退 0。先按大小判「下没下完」，
+        // 大小对上再用上游 SHA-256 判「内容对不对」。
+        let verdict = await verifyModelFile(ctx, tmp, remote);
+        if (verdict === 'short') {
+          throw new AppError(ERR.NET_UNREACHABLE, '万象模型下载不完整',
+            `已下载 ${mbText(size)} / 应为 ${expected ? mbText(expected) : '未知'}；${size > 0 ? '断点已保留，稍后重试会从断点继续' : '请检查网络 / 代理后重试'}`);
+        }
+        if (verdict !== 'ok') {
+          // 内容损坏或比上游还大：续传救不回来，删掉重下一轮
+          ctx.log('warn', '文件校验未通过，删除后重新下载一轮');
+          try { fs.unlinkSync(tmp); } catch { /* 可能刚好没了 */ }
+          await downloadGrammarModel(ctx, tmp, expected);
+          size = fileSizeOf(tmp);
+          verdict = await verifyModelFile(ctx, tmp, remote);
+          if (verdict === 'short') {
+            throw new AppError(ERR.NET_UNREACHABLE, '万象模型下载不完整',
+              `已下载 ${mbText(size)} / 应为 ${expected ? mbText(expected) : '未知'}；${size > 0 ? '断点已保留，稍后重试会从断点继续' : '请检查网络 / 代理后重试'}`);
+          }
+          if (verdict !== 'ok') {
+            try { fs.unlinkSync(tmp); } catch { /* 忽略 */ }
+            throw new AppError(ERR.NET_UNREACHABLE, '万象模型校验失败',
+              '下载内容与上游 SHA-256 不一致，已删除损坏文件，请重试');
+          }
+        }
+
         // 常驻进程 rename 可能被 macOS 拒（EPERM，见 store.js writeJsonSafe 同款注释）→ 降级复制
         try {
           fs.renameSync(tmp, target);
@@ -646,10 +770,12 @@ function grammarDownloadStep() {
           else { throw err; }
         }
         moved = true;
-        ctx.log('ok', `模型已就位：${target}`);
+        ctx.log('ok', `模型已就位：${target}（${mbText(size)}）`);
       } finally {
-        // 失败路径（含 runNet 抛出的取消 / 超时 / 代理错误，以及非 EPERM 的 rename 失败）统一回收半成品
-        if (!moved) { try { fs.unlinkSync(tmp); } catch { /* 文件可能本就没生成，忽略 */ } }
+        // 失败**不再删**半成品：下次从这里接着下。磁盘上是 *.gram.download，Rime 不会加载它。
+        if (!moved && fileSizeOf(tmp) > 0) {
+          ctx.log('info', `下载断点已保留：${tmp}`);
+        }
       }
     },
   };
@@ -1297,6 +1423,20 @@ const actions = {
 /** GET /api/rime/skins → SkinResult */
 async function querySkins() { return readSkins(); }
 
+/**
+ * 从 `curl -I` 的输出里取真实文件大小。
+ * 注意重定向链：302 那条会带 `content-length: 0`，必须取**最后一个非 0** 的值，
+ * 否则 0 会被当成 falsy 而丢掉整个上游大小（断点续传与校验都无从谈起）。
+ */
+function lastContentLength(text) {
+  let size = null;
+  for (const m of String(text || '').matchAll(/content-length:\s*(\d+)/gi)) {
+    const n = Number(m[1]);
+    if (n > 0) size = n;
+  }
+  return size;
+}
+
 // 拉取万象模型在上游的 size 与上传时间（两级兜底）。
 async function fetchGrammarRemote() {
   try {
@@ -1306,8 +1446,16 @@ async function fetchGrammarRemote() {
     if (res.code === 0) {
       const data = JSON.parse(res.stdout);
       const asset = (data.assets || []).find((a) => a && a.name === GRAMMAR_MODEL_NAME);
-      if (asset) return { size: Number(asset.size) || null, updatedAt: asset.updated_at || data.published_at || null, error: null };
-      return { size: null, updatedAt: null, error: `LTS 通道里没有 ${GRAMMAR_MODEL_NAME}` };
+      if (asset) {
+        return {
+          size: Number(asset.size) || null,
+          updatedAt: asset.updated_at || data.published_at || null,
+          // GitHub 对 release 资产给 sha256 摘要：能真正验证「内容对不对」，不只是字节数
+          digest: asset.digest || null,
+          error: null,
+        };
+      }
+      return { size: null, updatedAt: null, digest: null, error: `LTS 通道里没有 ${GRAMMAR_MODEL_NAME}` };
     }
   } catch { /* 落到 ② */ }
 
@@ -1315,12 +1463,12 @@ async function fetchGrammarRemote() {
     const res = await exec.run('curl',
       ['-sSIL', '--max-time', '30', GRAMMAR_MODEL_URL], { timeoutMs: 45_000 });
     if (res.code === 0) {
-      const m = /content-length:\s*(\d+)/i.exec(res.stdout || '');
-      if (m) return { size: Number(m[1]) || null, updatedAt: null, error: null };
+      const size = lastContentLength(res.stdout);
+      if (size) return { size, updatedAt: null, digest: null, error: null };
     }
   } catch { /* 两级都失败，下面统一报错 */ }
 
-  return { size: null, updatedAt: null, error: '上游版本信息拉取失败（API 与文件头均不可达）' };
+  return { size: null, updatedAt: null, digest: null, error: '上游版本信息拉取失败（API 与文件头均不可达）' };
 }
 
 // GET /api/rime/grammar-upstream → 万象模型是否有新版本。
