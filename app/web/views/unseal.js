@@ -14,14 +14,18 @@ export default {
     root.append(el('div', { class: 'view-head' }, [
       el('div', {}, [el('h1', { text: '应用解隔离' }), el('div', { class: 'muted', text: '检查 /Applications 中被隔离且打不开的应用，或手工粘贴任意路径，批量移除 com.apple.quarantine。' })]),
       //   扫描出来的图标网格与勾选仍留在页面上，用户还能对残留项点「解隔离选中」。
-      el('button', { class: 'btn btn--ghost', type: 'button', text: '清空', on: { click: () => { S.paths = []; S.items = null; S.selected = new Set(); S.scan = null; S.scanSelected = new Set(); updateScanBtn(); renderScan(); render(); } } }),
+      ui.button({
+        label: '清空',
+        kind: 'ghost',
+        onClick: () => { S.paths = []; S.items = null; S.selected = new Set(); S.scan = null; S.scanSelected = new Set(); updateScanBtn(); renderScan(); render(); },
+      }),
     ]));
 
     // 单一内容卡片
-    const scanBtn = el('button', { class: 'btn btn--primary', type: 'button', text: '检查 /Applications', on: { click: () => runScan() } });
-    const scanUnsealBtn = el('button', { class: 'btn', type: 'button', text: '解隔离选中', on: { click: () => unsealPaths(Array.from(S.scanSelected), true) } });
+    const scanBtn = ui.button({ label: '检查 /Applications', kind: 'primary', onClick: () => runScan() });
+    const scanUnsealBtn = ui.button({ label: '解隔离选中', onClick: () => unsealPaths(Array.from(S.scanSelected), true) });
     const pasteBox = el('textarea', { rows: '2', placeholder: '或手工粘贴路径（每行一个，如 /Applications/Some.app 或 ~/Downloads/Bundle）', style: 'width:100%; font-family:var(--font-mono); font-size:12px; resize:vertical' });
-    const addBtn = el('button', { class: 'btn', type: 'button', text: '添加', on: { click: () => { addPaths(pasteBox.value.split(/\r?\n/)); pasteBox.value = ''; } } });
+    const addBtn = ui.button({ label: '添加', onClick: () => { addPaths(pasteBox.value.split(/\r?\n/)); pasteBox.value = ''; } });
 
     const scanArea = el('div');
     const pendingBox = el('div');
@@ -30,10 +34,8 @@ export default {
     // 「解隔离选中」计数 + 扫描忙碌态。
     updateScanBtn = () => {
       const n = S.scanSelected.size;
-      scanUnsealBtn.textContent = `解隔离选中（${n}）`;
-      scanUnsealBtn.disabled = n === 0;
-      scanBtn.disabled = S.scanning;
-      scanBtn.textContent = S.scanning ? '扫描中…' : '检查 /Applications';
+      ui.setButton(scanUnsealBtn, { label: `解隔离选中（${n}）`, disabled: n === 0 });
+      ui.setButton(scanBtn, { label: S.scanning ? '扫描中…' : '检查 /Applications', disabled: S.scanning });
     };
     updateScanBtn();
 
@@ -152,7 +154,7 @@ export default {
             el('label', { class: 'check', style: 'flex:1' }, [cb, el('span', { class: 'mono', text: it.path || it.input || '(空)' })]),
             el('span', { class: 'row' }, [
               ui.badge(qLabel, !it.exists ? 'err' : it.hasQuarantine ? 'warn' : 'muted'),
-              el('button', { class: 'btn btn--sm', type: 'button', text: '移除', on: { click: () => { S.paths = S.paths.filter((x) => x !== (it.input || it.path)); S.selected.delete(it.path); runPrecheck(); } } }),
+              ui.button({ label: '移除', sm: true, onClick: () => { S.paths = S.paths.filter((x) => x !== (it.input || it.path)); S.selected.delete(it.path); runPrecheck(); } }),
             ]),
           ]),
           el('div', { class: 'muted', style: 'font-size:12px' }, [
@@ -163,8 +165,11 @@ export default {
           it.discovered && it.discovered.length ? el('ul', { class: 'filelist', style: 'margin-top:4px' }, it.discovered.map((p) => el('li', { class: 'mono muted', text: p }))) : null,
         ]);
       }));
-      const startBtn = el('button', { class: 'btn btn--primary', type: 'button', text: '开始解隔离', on: { click: () => unsealPaths(Array.from(S.selected), false) } });
-      updateStart = () => { const n = S.selected.size; startBtn.textContent = `开始解隔离（${n}）`; startBtn.disabled = n === 0; };
+      const startBtn = ui.button({ label: '开始解隔离', kind: 'primary', onClick: () => unsealPaths(Array.from(S.selected), false) });
+      updateStart = () => {
+        const n = S.selected.size;
+        ui.setButton(startBtn, { label: `开始解隔离（${n}）`, disabled: n === 0 });
+      };
       updateStart();
       const noQuarantine = items.filter((it) => it.exists && it.hasQuarantine === false).length;
       const missing = items.filter((it) => !it.exists).length;
@@ -222,7 +227,7 @@ export default {
           el('div', { text: '❌ 失败（可复制路径后重试）：' }),
           el('ul', {}, failed.map((s) => el('li', {}, [
             el('span', { class: 'mono', text: of(s) }), ' ',
-            el('button', { class: 'btn btn--sm', type: 'button', text: '复制路径', on: { click: () => ui.copy(of(s), '已复制路径') } }),
+            ui.button({ label: '复制路径', sm: true, onClick: () => ui.copy(of(s), '已复制路径') }),
           ]))),
         ]) : null,
       );

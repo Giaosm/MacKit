@@ -42,7 +42,7 @@ export default {
         el('div', { class: 'muted', text: '本地影视聚合站：下载官方 Next.js standalone 预构建包并以子进程常驻，默认只绑 127.0.0.1。程序本身不含任何点播 / 直播源。' }),
       ]),
       el('div', { class: 'row' }, [
-        el('button', { class: 'btn btn--sm', type: 'button', text: '刷新状态', on: { click: () => refresh(true, true) } }),
+        ui.button({ label: '刷新状态', sm: true, onClick: () => refresh(true, true) }),
       ]),
     );
 
@@ -89,23 +89,24 @@ export default {
         },
       },
     });
-    const btnCopyPw = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '复制',
-      on: { click: () => ui.copy(st.data && st.data.password, '已复制访问密码') },
+    const btnCopyPw = ui.button({
+      label: '复制', sm: true,
+      onClick: () => ui.copy(st.data && st.data.password, '已复制访问密码'),
     });
-    const btnEditPw = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '更改',
-      on: { click: () => (pwEditing ? commitPassword() : enterPwEdit()) },
+    const btnEditPw = ui.button({
+      label: '更改', sm: true,
+      onClick: () => (pwEditing ? commitPassword() : enterPwEdit()),
     });
-    const btnRandomPw = el('button', {
-      class: 'btn btn--sm nowrap', type: 'button', text: '随机', style: 'display:none',
+    const btnRandomPw = ui.button({
+      label: '随机', sm: true, style: 'display:none',
       title: '填入一个 14 位随机密码，点「确定」后生效',
-      on: { click: () => { pwEdit.value = genPw(); pwEdit.focus(); } },
+      onClick: () => { pwEdit.value = genPw(); pwEdit.focus(); },
     });
-    const btnCancelPw = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '取消', style: 'display:none',
+    btnRandomPw.classList.add('nowrap');
+    const btnCancelPw = ui.button({
+      label: '取消', sm: true, style: 'display:none',
       title: '放弃这次修改（Esc）',
-      on: { click: () => exitPwEdit() },
+      onClick: () => exitPwEdit(),
     });
 
     /** 14 位随机密码：字符集与后端 genPassword 一致（去掉 0/O/1/l/I 等易混字符） */
@@ -166,19 +167,19 @@ export default {
     }
     /** 访问地址（复制 / 打开） */
     const urlText = el('code', { class: 'mono', text: '—' });
-    const btnCopyUrl = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '复制',
-      on: { click: () => ui.copy(st.data && st.data.url, '已复制访问地址') },
+    const btnCopyUrl = ui.button({
+      label: '复制', sm: true,
+      onClick: () => ui.copy(st.data && st.data.url, '已复制访问地址'),
     });
-    const btnOpen = el('button', {
-      class: 'btn btn--sm btn--primary', type: 'button', text: '在浏览器打开',
-      on: { click: () => openSite() },
+    const btnOpen = ui.button({
+      label: '在浏览器打开', sm: true, kind: 'primary',
+      onClick: () => openSite(),
     });
     /** 局域网地址：独立一行（只在开启局域网后出现），可选中 / 可复制，不靠悬停提示 */
     const lanUrlText = el('code', { class: 'mono', text: '—' });
-    const btnCopyLan = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '复制',
-      on: { click: () => ui.copy(st.data && st.data.lanUrl, '已复制局域网地址') },
+    const btnCopyLan = ui.button({
+      label: '复制', sm: true,
+      onClick: () => ui.copy(st.data && st.data.lanUrl, '已复制局域网地址'),
     });
     const lanRow = el('div', { hidden: true, style: 'margin-top:var(--space-2)' }, [lineRow('局域网', [lanUrlText, btnCopyLan])]);
 
@@ -191,15 +192,17 @@ export default {
       node,
     ]);
 
-    const btnInstall = el('button', { class: 'btn btn--primary', type: 'button', text: '安装', on: { click: () => doAction('install') } });
-    const btnStart = el('button', { class: 'btn btn--primary', type: 'button', text: '启动', on: { click: () => doAction('start') } });
-    const btnStop = el('button', { class: 'btn', type: 'button', text: '停止', on: { click: () => doAction('stop') } });
-    const btnRestart = el('button', { class: 'btn', type: 'button', text: '重启', on: { click: () => doAction('restart') } });
-    const btnUpdate = el('button', { class: 'btn', type: 'button', text: '更新', on: { click: () => doAction('update') } });
-    const btnUninstall = el('button', { class: 'btn btn--danger', type: 'button', text: '卸载', on: { click: () => doAction('uninstall') } });
-    const btnCheck = el('button', { class: 'btn btn--sm', type: 'button', text: '检查更新', on: { click: () => checkLatest(true) } });
+    const btnInstall = ui.button({ label: '安装', onClick: () => doAction('install') });
+    const btnStart = ui.button({ label: '启动', onClick: () => doAction('start') });
+    const btnStop = ui.button({ label: '停止', onClick: () => doAction('stop') });
+    const btnRestart = ui.button({ label: '重启', onClick: () => doAction('restart') });
+    const btnUpdate = ui.button({ label: '更新', onClick: () => doAction('update') });
+    const btnUninstall = ui.button({ label: '卸载', kind: 'danger', onClick: () => doAction('uninstall') });
+    const btnCheck = ui.button({ label: '检查更新', sm: true, onClick: () => checkLatest(true) });
 
     const note = el('div', { class: 'warn-box', style: 'margin-top:var(--space-3)', hidden: true });
+    // 「有新版本」单独一条：note 被 foreign / node 缺失 / 待重启占用，复用它会把新版提示挤掉
+    const updateNote = el('div', { class: 'warn-box', style: 'margin-top:var(--space-3)', hidden: true });
 
     const statusCard = el('div', { class: 'card section' }, [
       el('div', { class: 'card__head' }, [
@@ -219,6 +222,7 @@ export default {
         detailLine('node', nodeText),
       ]),
       note,
+      updateNote,
       el('div', { class: 'row', style: 'margin-top:var(--space-4)' }, [
         btnInstall, btnStart, btnStop, btnRestart, btnUpdate,
         el('span', { class: 'grow' }),
@@ -240,7 +244,7 @@ export default {
       on: { change: () => { st.dirty.lan = true; paintLanHint(); } },
     });
     const lanHint = el('div', { class: 'warn-box', style: 'margin-top:var(--space-3)', hidden: true, text: '开启后 LibreTV 会监听 0.0.0.0：同网段（同一 Wi-Fi / 交换机）的任何设备都能打开它，只靠访问密码把门。在公共网络里不要开。' });
-    const btnSave = el('button', { class: 'btn btn--primary', type: 'button', text: '保存设置', on: { click: () => saveConfig() } });
+    const btnSave = ui.button({ label: '保存设置', kind: 'primary', onClick: () => saveConfig() });
 
     const configCard = el('div', { class: 'card section' }, [
       el('div', { class: 'card__head' }, [el('div', { class: 'card__title', text: '② 端口与网络' })]),
@@ -264,7 +268,7 @@ export default {
       el('div', { class: 'card__head' }, [
         el('div', { class: 'card__title', text: '③ 运行日志' }),
         el('div', { class: 'row' }, [
-          el('button', { class: 'btn btn--sm', type: 'button', text: '刷新日志', on: { click: () => refreshLogs(true) } }),
+          ui.button({ label: '刷新日志', sm: true, onClick: () => refreshLogs(true) }),
         ]),
       ]),
       logBox,
@@ -289,6 +293,15 @@ export default {
 
     function paintLatest() {
       const L = st.latest;
+      const localVersion = st.data ? st.data.version : null;
+      // 只有「已安装 + 上游明确有新版」才提示：检查失败 / 版本未知一律不亮。
+      // 按钮本身的文案与主色在 paint 里由 upd.ok 统一设置，这里只管提示条。
+      const hasNew = !!(L && !L.error && L.upToDate === false && st.data && st.data.installed);
+      updateNote.hidden = !hasNew;
+      updateNote.textContent = hasNew
+        ? `⬆ 有新版本 v${L.version}（本地 v${localVersion || '?'}），点「⬆ 更新」升级；新版本启动成功后会清掉旧版本目录。`
+        : '';
+
       if (!L) { val.upstream.textContent = st.checking ? '检查中…' : '—'; return; }
       if (L.error) { val.upstream.textContent = '检查失败'; return; }
       const up = L.upToDate === null ? '' : (L.upToDate ? '（已是最新）' : '（可更新）');
@@ -320,12 +333,12 @@ export default {
 
       pwText.textContent = s.password || '—';
       // 编辑态下「复制」仍取旧密码，没意义 → 禁用；「更改」此时是「确定」，保持可点
-      btnCopyPw.disabled = !s.password || pwEditing;
-      btnCancelPw.disabled = st.busy;
-      btnEditPw.disabled = st.busy || !s.password;
+      ui.setButton(btnCopyPw, { disabled: !s.password || pwEditing });
+      ui.setButton(btnCancelPw, { disabled: st.busy });
+      ui.setButton(btnEditPw, { disabled: st.busy || !s.password });
 
       urlText.textContent = s.lan ? `${s.url}（本机）` : s.url;
-      btnOpen.disabled = !s.running;
+      ui.setButton(btnOpen, { disabled: !s.running });
 
       // 局域网地址独立一行。取不到真实网卡时后端回落 127.0.0.1，
       // 那种地址复制到手机 / 电视上必然打不开 —— 如实说明，并禁用复制。
@@ -335,26 +348,35 @@ export default {
       const lanReady = !!(s.lan && lanHost && lanHost !== '127.0.0.1' && lanHost !== 'localhost');
       lanRow.hidden = !s.lan;
       lanUrlText.textContent = lanReady ? s.lanUrl : '未检测到局域网 IP（Wi-Fi / 网线没连上？）';
-      btnCopyLan.disabled = !lanReady;
+      ui.setButton(btnCopyLan, { disabled: !lanReady });
 
       dirText.textContent = s.dir || '未安装（点「安装」下载官方包）';
       logText.textContent = s.logFile;
       nodeText.textContent = s.node.exists ? s.node.bin : `${s.node.bin}（缺失）`;
 
-      // 按钮
-      btnInstall.disabled = st.busy || s.installed;
-      btnInstall.title = s.installed ? `已安装 v${s.version}；如需重装请先「卸载」` : '下载官方 standalone 包并解压';
-      btnInstall.classList.toggle('btn--primary', !s.installed && !st.busy);
-      btnStart.disabled = st.busy || s.running || !s.installed;
-      btnStop.disabled = st.busy || !s.running || !s.managed;
-      btnRestart.disabled = st.busy || !s.installed;
+      // 按钮：文案 / 禁用 / 说明 / 主色都交给 ui.setButton，一处说清
+      ui.setButton(btnInstall, {
+        disabled: st.busy || s.installed,
+        title: s.installed ? `已安装 v${s.version}；如需重装请先「卸载」` : '下载官方 standalone 包并解压',
+        kind: !s.installed && !st.busy ? 'primary' : '',
+      });
+      // 已装未运行时「启动」是主操作；运行中不该再挂主色（否则禁用状态仍最抢眼）
+      ui.setButton(btnStart, {
+        disabled: st.busy || s.running || !s.installed,
+        kind: !st.busy && s.installed && !s.running ? 'primary' : '',
+      });
+      ui.setButton(btnStop, { disabled: st.busy || !s.running || !s.managed });
+      ui.setButton(btnRestart, { disabled: st.busy || !s.installed });
       // 「更新」只在确实存在新版本时可点（上游版本未知 / 检查失败 / 已最新 都禁用）
       const upd = updateState();
-      btnUpdate.disabled = st.busy || !upd.ok;
-      btnUpdate.title = upd.text;
-      btnUninstall.disabled = st.busy || (!s.installed && !s.running);
-      btnCheck.disabled = st.busy || st.checking;
-      btnCheck.textContent = st.checking ? '检查中…' : '检查更新';
+      ui.setButton(btnUpdate, {
+        label: upd.ok ? '⬆ 更新' : '更新',
+        kind: upd.ok ? 'primary' : '',
+        disabled: st.busy || !upd.ok,
+        title: upd.text,
+      });
+      ui.setButton(btnUninstall, { disabled: st.busy || (!s.installed && !s.running) });
+      ui.setButton(btnCheck, { label: st.checking ? '检查中…' : '检查更新', disabled: st.busy || st.checking });
 
       // 设置区：只在用户没动过的字段上回填，避免 5s 轮询把正在敲的字清掉 / 把勾选弹回去
       if (!st.dirty.port) portInput.value = String(s.port);
@@ -422,7 +444,7 @@ export default {
         if (showToast) {
           if (r.error) ui.toast('warn', `检查更新失败：${r.error}`);
           else if (r.upToDate) ui.toast('ok', `已是最新版本 v${r.version}`);
-          else ui.toast('warn', `有新版本 v${r.version}，点「更新」升级`);
+          else ui.toast('warn', `有新版本 v${r.version}，点「⬆ 更新」升级`);
         }
       } catch (err) {
         if (showToast) ui.toast('err', err.message || '检查更新失败');

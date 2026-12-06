@@ -425,14 +425,6 @@ function propfind(dirUrl, depth, cfg, opts = {}) {
   });
 }
 
-// 探测远程目录是否可访问（PROPFIND Depth:0）。
-export async function testConnection(cfg, opts = {}) {
-  const dirUrl = remoteDirUrl(cfg);
-  const res = await propfind(dirUrl, '0', cfg, opts);
-  assertOk(res, [200, 207]);
-  return { ok: true };
-}
-
 // 列出远程备份记录。
 export async function listBackups(cfg, opts = {}) {
   const dirUrl = remoteDirUrl(cfg);

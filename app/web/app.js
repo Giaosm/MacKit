@@ -154,9 +154,10 @@ function modal({ title, body, actions = [], danger = false, width }) {
     const foot = el('div', { class: 'modal__foot' });
     const acts = actions.length ? actions : [{ label: '关闭', kind: 'ghost' }];
     for (const a of acts) {
-      foot.append(el('button', {
-        class: `btn${a.kind ? ' btn--' + a.kind : ''}`, type: 'button', text: a.label,
-        on: { click: () => { if (a.onClick) { a.onClick(close); } else close(); } },
+      foot.append(button({
+        label: a.label,
+        kind: a.kind,
+        onClick: () => { if (a.onClick) { a.onClick(close); } else close(); },
       }));
     }
     card.append(foot);
@@ -203,10 +204,47 @@ function emptyState({ icon = '·', title, text, actions = [] }) {
   ]);
   if (actions.length) {
     const row = el('div', { class: 'row' });
-    for (const a of actions) row.append(el('button', { class: `btn${a.kind ? ' btn--' + a.kind : ''}`, type: 'button', text: a.label, on: { click: a.onClick || (() => {}) } }));
+    for (const a of actions) row.append(button({ label: a.label, kind: a.kind, onClick: a.onClick }));
     box.append(row);
   }
   return box;
+}
+
+// —— 按钮 ——
+//   按钮的状态（文案 / 禁用 / 悬停说明 / 要不要主色）以前散落在各视图的 paint 里，
+//   于是出现过「上游有新版了按钮还是灰的」「运行中启动键仍挂主色」这类不一致。
+//   统一走这两个入口：创建用 button()，刷新用 setButton()，只传要改的字段。
+const BTN_KIND = { primary: 'btn--primary', danger: 'btn--danger', ghost: 'btn--ghost' };
+
+/** 拼按钮类名：kind 取 primary / danger / ghost / ''（普通），sm 为小号。 */
+function btnClass(kind, sm) {
+  return ['btn', sm ? 'btn--sm' : '', BTN_KIND[kind] || ''].filter(Boolean).join(' ');
+}
+
+/** @param {{label?:string, title?:string, kind?:string, sm?:boolean, style?:string, disabled?:boolean, onClick?:Function}} spec */
+function button(spec = {}) {
+  return el('button', {
+    class: btnClass(spec.kind, spec.sm),
+    type: 'button',
+    text: spec.label || '',
+    title: spec.title || '',
+    style: spec.style,
+    disabled: spec.disabled || undefined,
+    on: spec.onClick ? { click: spec.onClick } : undefined,
+  });
+}
+
+/** 刷新按钮状态：只传需要改的字段，未传的保持原样（文案/禁用/说明/配色四处原来各写一遍）。 */
+function setButton(node, spec = {}) {
+  if (!node) return node;
+  if (spec.label !== undefined) node.textContent = String(spec.label);
+  if (spec.title !== undefined) node.title = spec.title == null ? '' : String(spec.title);
+  if (spec.disabled !== undefined) node.disabled = !!spec.disabled;
+  if (spec.kind !== undefined || spec.sm !== undefined) {
+    const small = spec.sm === undefined ? node.classList.contains('btn--sm') : spec.sm;
+    node.className = btnClass(spec.kind, small);
+  }
+  return node;
 }
 
 /** 值 → 可直接放进节点的内容：节点原样返回，null/undefined 显示破折号，其余转字符串。 */
@@ -455,8 +493,16 @@ async function showHistory(h) {
 }
 
 // 服务状态
-// 「服务已关闭」遮罩期间的快速探测定时器（常规轮询 15s，对「刚被重新拉起」来说太慢）
-let veilPollTimer = null;
+// 健康轮询定时器：常规 15s；「服务已关闭 / 重启中」遮罩期间压到 2s，以便尽快发现服务回来。
+let healthTimer = null;
+/**
+ * 切换健康轮询间隔。始终只保留一个定时器：否则遮罩期间的 2s 轮询会和常规 15s 轮询并行发请求。
+ * @param {number} ms 轮询间隔（毫秒）
+ */
+function startHealthPoll(ms) {
+  if (healthTimer !== null) clearInterval(healthTimer);
+  healthTimer = setInterval(pollHealth, ms);
+}
 
 function setService(level, text) {
   dom.serviceStatus.className = `service-status is-${level}`;
@@ -560,7 +606,7 @@ function showVeil(title, text) {
   dom.shutdownVeil.hidden = false;
   // 用户很可能马上又从启动台把 MacKit 点开，而浏览器复用的正是这个标签页。
   // 常规轮询 15s 太慢（会让人以为点了没反应），遮罩期间把探测间隔压到 2s。
-  if (!veilPollTimer) veilPollTimer = setInterval(pollHealth, 2000);
+  startHealthPoll(2000);
 }
 
 // 关闭 / 重启服务
@@ -675,7 +721,10 @@ function makeCtx(subs) {
       subs.push(u); return u;
     },
     fmtTime, fmtDateTime, fmtRel, fmtSize,
-    ui: { toast, modal, confirmDialog, diffView, statusLight, badge, empty: emptyState, card, stat, copy: copyText, portOk },
+    ui: {
+      toast, modal, confirmDialog, diffView, statusLight, badge, empty: emptyState, card, stat,
+      copy: copyText, portOk, button, setButton,
+    },
   };
 }
 // 顶栏版本胶囊（自更新）
@@ -788,7 +837,7 @@ function boot() {
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRelTimes(); });
   pollHealth();
-  setInterval(pollHealth, HEALTH_POLL_MS);
+  startHealthPoll(HEALTH_POLL_MS);
   initUpdateChip().catch(() => { /* 顶栏胶囊失败不影响主界面 */ });
   refreshHistory();
   route();

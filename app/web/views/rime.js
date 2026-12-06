@@ -92,7 +92,7 @@ export default {
         el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '万象 / 雾凇 · 语法模型 · 外观' })]),
         el('div', { class: 'row' }, [
           // 联网无通道可选：出网由系统层 TUN 分流。
-          el('button', { class: 'btn', type: 'button', text: '⟳ 重新检测', on: { click: load } }),
+          ui.button({ label: '⟳ 重新检测', onClick: load }),
         ]),
       );
       body.innerHTML = '';
@@ -272,18 +272,17 @@ export default {
       }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
       const action = distAction('wanxiang', editionId, enabled, ready, upd);
       const upstream = upd ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击下载并置顶` : '';
-      const installBtn = el('button', {
-        class: 'btn' + (action.primary ? ' btn--primary' : ''),
-        type: 'button', disabled: !envOk,
-        text: action.text,
+      const installBtn = ui.button({
+        label: action.text,
+        kind: action.primary ? 'primary' : '',
+        disabled: !envOk,
         title: distButtonTitle('wanxiang', enabled, ready, upstream),
-        on: { click: action.run },
+        onClick: action.run,
       });
-      const checkBtn = el('button', {
-        class: 'btn', type: 'button',
-        text: S.checkingWanxiang ? '⏳ 检测中…' : '⟳ 检查',
+      const checkBtn = ui.button({
+        label: S.checkingWanxiang ? '⏳ 检测中…' : '⟳ 检查',
         disabled: S.checkingWanxiang,
-        on: { click: () => checkWanxiang(true) },
+        onClick: () => checkWanxiang(true),
       });
       const schemaId = (chosenEdition && chosenEdition.schema) || st.wanxiangSchema || (w && w.schema) || '';
       const stateLine = distStateLine(distState(schemaId, enabled, ready,
@@ -317,18 +316,17 @@ export default {
           ? `没有安装基线，点击重新拉取并建立（上游 ${r.latest ? r.latest.short : 'main'}）`
           : `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击拉取并置顶`)
         : '';
-      const installBtn = el('button', {
-        class: 'btn' + (action.primary ? ' btn--primary' : ''),
-        type: 'button', disabled: !envOk,
-        text: action.text,
+      const installBtn = ui.button({
+        label: action.text,
+        kind: action.primary ? 'primary' : '',
+        disabled: !envOk,
         title: distButtonTitle('rice', enabled, ready, upstream),
-        on: { click: action.run },
+        onClick: action.run,
       });
-      const checkBtn = el('button', {
-        class: 'btn', type: 'button',
-        text: S.checkingRice ? '⏳ 检测中…' : '⟳ 检查',
+      const checkBtn = ui.button({
+        label: S.checkingRice ? '⏳ 检测中…' : '⟳ 检查',
         disabled: S.checkingRice,
-        on: { click: () => checkRice(true) },
+        onClick: () => checkRice(true),
       });
       const stateLine = distStateLine(distState(schemeId, enabled, ready,
         st.riceVersion ? `（词库 ${st.riceVersion}）` : ''));
@@ -464,10 +462,9 @@ export default {
       const wanxiang = models.find((m) => m.name === 'wanxiang-lts-zh-hans.gram');
       const mdlUpd = hasNew(S.grammarUpstream);
       const g = S.grammarUpstream;
-      const modelBtn = el('button', {
-        class: 'btn' + ((!wanxiang || mdlUpd) ? ' btn--primary' : ''),
-        type: 'button',
-        text: !wanxiang ? '⬇ 安装万象模型' : (mdlUpd ? '⬆ 更新万象模型' : '更新万象模型'),
+      const modelBtn = ui.button({
+        label: !wanxiang ? '⬇ 安装万象模型' : (mdlUpd ? '⬆ 更新万象模型' : '更新万象模型'),
+        kind: (!wanxiang || mdlUpd) ? 'primary' : '',
         disabled: !!wanxiang && !mdlUpd,   // 已装且上游没新版 → 不让点
         title: !wanxiang
           ? '下载万象 LTS 模型（约 400MB），万象拼音的整句语法依赖它'
@@ -476,17 +473,16 @@ export default {
             : g && g.remoteError
               ? '模型版本检查失败，无法判断是否有新版：可点「检查模型更新」重试'
               : g ? '已是最新版本，无需更新' : '正在检查上游模型版本…',
-        on: { click: () => { ctx.runTask('rime', 'install_grammar', {}).catch(() => {}); } },
+        onClick: () => { ctx.runTask('rime', 'install_grammar', {}).catch(() => {}); },
       });
       const modelLine = wanxiang
         ? el('span', { class: 'muted', style: 'font-size:12px', text: `已装 · ${ctx.fmtSize(wanxiang.size)}` })
         : el('span', { class: 'muted', style: 'font-size:12px', text: '未装' });
 
-      const checkBtn = el('button', {
-        class: 'btn', type: 'button',
-        text: S.checkingGrammar ? '⏳ 检测中…' : '⟳ 检查模型更新',
+      const checkBtn = ui.button({
+        label: S.checkingGrammar ? '⏳ 检测中…' : '⟳ 检查模型更新',
         disabled: S.checkingGrammar,
-        on: { click: () => checkGrammarUpstream(true) },
+        onClick: () => checkGrammarUpstream(true),
       });
 
       const schemes = (S.grammar && S.grammar.schemes) || [];
@@ -509,15 +505,14 @@ export default {
         'custom-off': '已关',
         none: '未开',
       })[sc.source] || '';
-      const btn = el('button', {
-        class: 'btn' + (on ? '' : ' btn--primary'),
-        type: 'button',
+      const btn = ui.button({
+        label: on ? '停用' : '启用',
+        kind: on ? '' : 'primary',
         style: 'padding:2px 12px; font-size:12px',
-        text: on ? '停用' : '启用',
         title: on
           ? (builtin ? '写 grammar: null 覆盖方案自带的 grammar（方案包不动）' : '删掉用户补丁里的 grammar 段')
           : '为该方案补上 grammar 段并重新部署',
-        on: { click: () => toggleGrammar(sc) },
+        onClick: () => toggleGrammar(sc),
       });
       return el('div', {
         style: 'display:flex; align-items:center; gap:8px; min-height:26px; margin-top:2px',
@@ -728,7 +723,7 @@ export default {
         el('div', { class: 'muted', text: '点缩略图切换候选排列方式与文字方向。' }),
         grid,
         el('div', { class: 'row section' }, [
-          el('button', { class: 'btn btn--primary', type: 'button', text: '应用外观（预览 diff）', on: { click: applyAppearance } }),
+          ui.button({ label: '应用外观（预览 diff）', kind: 'primary', onClick: applyAppearance }),
           el('span', { class: 'muted', text: `将写入：皮肤 ${S.skin || '—'} · 布局 ${S.layoutIdx || '—'}` }),
         ]),
       ]));

@@ -4,13 +4,9 @@
 export function buildWebdavSection(ctx) {
   const { el, ui } = ctx;
 
-  const backupBtn = el('button', { class: 'btn btn--primary', type: 'button', text: '备份' });
-  const recordsBtn = el('button', { class: 'btn', type: 'button', text: '查看记录' });
-  const configBtn = el('button', { class: 'btn', type: 'button', text: '配置 WEBDAV' });
-
-  backupBtn.addEventListener('click', () => runBackup(ctx, backupBtn));
-  recordsBtn.addEventListener('click', () => openRecordsModal(ctx));
-  configBtn.addEventListener('click', () => openSettingsModal(ctx));
+  const backupBtn = ui.button({ label: '备份', kind: 'primary', onClick: () => runBackup(ctx, backupBtn) });
+  const recordsBtn = ui.button({ label: '查看记录', onClick: () => openRecordsModal(ctx) });
+  const configBtn = ui.button({ label: '配置 WEBDAV', onClick: () => openSettingsModal(ctx) });
 
   return ui.card('WebDAV 备份', el('div', {}, [
     el('div', { class: 'muted', text: '只备份 Rime 用户数据（自造词 / 词频 / 万象手动排序 / 自定义短语表）到你的 WebDAV，换机后可直接恢复' }),
@@ -24,8 +20,7 @@ export function buildWebdavSection(ctx) {
 // 立即备份：直接跑 `webdav_backup`（新增文件、不覆盖本机任何东西，故无需二次确认）。
 async function runBackup(ctx, btn) {
   const idle = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '⏳ 备份中…';
+  ctx.ui.setButton(btn, { label: '⏳ 备份中…', disabled: true });
   try {
     const t = await ctx.runTask('backup', 'webdav_backup', {});
     if (t === null) return; // 已有任务在运行，runTask 内部已 toast 提示
@@ -35,8 +30,7 @@ async function runBackup(ctx, btn) {
   } catch {
     /* runTask 提交失败时内部已 toast，这里不重复 */
   } finally {
-    btn.disabled = false;
-    btn.textContent = idle;
+    ctx.ui.setButton(btn, { label: idle, disabled: false });
   }
 }
 
@@ -46,11 +40,10 @@ function openRecordsModal(ctx) {
 
   const statEl = el('span', { class: 'muted' });
   const host = el('div');
-  const refreshBtn = el('button', { class: 'btn btn--sm', type: 'button', text: '⟳ 刷新' });
+  const refreshBtn = ui.button({ label: '⟳ 刷新', sm: true, onClick: () => load() });
   let busy = false;
 
   const setStat = (text) => { statEl.textContent = text || ''; };
-  refreshBtn.addEventListener('click', () => { load(); });
 
   const body = el('div', {}, [
     el('div', { class: 'row row--between section' }, [statEl, refreshBtn]),
@@ -61,8 +54,7 @@ function openRecordsModal(ctx) {
     if (busy) return;
     busy = true;
     // 刷新按钮的可见反馈（本项目原则：任何刷新按钮都不能「点了没反应」）
-    refreshBtn.disabled = true;
-    refreshBtn.textContent = '⏳ 刷新中…';
+    ui.setButton(refreshBtn, { label: '⏳ 刷新中…', disabled: true });
     setStat('');
     host.innerHTML = '';
     host.append(el('div', { class: 'view-loading', text: '正在读取远程备份…' }));
@@ -78,10 +70,7 @@ function openRecordsModal(ctx) {
       host.append(el('div', { class: 'muted section', text: '请检查「配置 WEBDAV」中的地址与凭据，或稍后点「刷新」重试。' }));
     } finally {
       busy = false;
-      if (refreshBtn.isConnected) {
-        refreshBtn.disabled = false;
-        refreshBtn.textContent = '⟳ 刷新';
-      }
+      if (refreshBtn.isConnected) ui.setButton(refreshBtn, { label: '⟳ 刷新', disabled: false });
     }
   }
 
@@ -124,14 +113,8 @@ function openRecordsModal(ctx) {
     const full = ctx.fmtDateTime(ts);
     const nameEl = el('div', { class: 'mono', text: it.name, title: full });
     const metaEl = el('div', { class: 'muted', text: [full, ctx.fmtSize(it.size)].join(' · ') });
-    const restoreBtn = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '恢复',
-      on: { click: () => doRestore(it) },
-    });
-    const delBtn = el('button', {
-      class: 'btn btn--sm btn--danger', type: 'button', text: '删除',
-      on: { click: () => doDelete(it) },
-    });
+    const restoreBtn = ui.button({ label: '恢复', sm: true, onClick: () => doRestore(it) });
+    const delBtn = ui.button({ label: '删除', sm: true, kind: 'danger', onClick: () => doDelete(it) });
     return el('div', { class: 'row row--between wvd-item' }, [
       el('div', { style: 'min-width:0' }, [nameEl, metaEl]),
       el('div', { class: 'row wvd-item__ops' }, [restoreBtn, delBtn]),
@@ -215,14 +198,13 @@ function openSettingsModal(ctx) {
       type: 'password', value: '', autocomplete: 'new-password',
       placeholder: cfg.hasPassword ? '已保存，如需修改请输入新密码' : '（未设置）',
     });
-    const toggleBtn = el('button', {
-      class: 'btn btn--sm', type: 'button', text: '显示',
-      on: {
-        click: () => {
-          const show = passInput.type === 'password';
-          passInput.type = show ? 'text' : 'password';
-          toggleBtn.textContent = show ? '隐藏' : '显示';
-        },
+    const toggleBtn = ui.button({
+      label: '显示',
+      sm: true,
+      onClick: () => {
+        const show = passInput.type === 'password';
+        passInput.type = show ? 'text' : 'password';
+        ui.setButton(toggleBtn, { label: show ? '隐藏' : '显示' });
       },
     });
     const tlsChk = el('input', { type: 'checkbox', checked: !!cfg.allowInsecureTLS });

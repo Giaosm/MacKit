@@ -60,7 +60,7 @@ export default {
       const card = ui.card('Git 全局配置', el('div', {}, [
         el('div', { class: 'muted', text: '默认值来自系统建议（用户名由当前账号生成，邮箱留空），可自行修改；代理类键在 TUN 下通常应留空。' }),
         rows, hint,
-        el('div', { class: 'row' }, [el('button', { class: 'btn btn--primary', type: 'button', text: '应用变更', on: { click: applyGit } })]),
+        el('div', { class: 'row' }, [ui.button({ label: '应用变更', kind: 'primary', onClick: applyGit })]),
       ]), { light: git.installed ? 'ok' : 'warn' });
       // 延后一拍等 DOM 落地再量宽度；期间若已切走视图，就不再操作脱离文档的节点
       setTimeout(() => { if (card.isConnected) refreshGitHint(); }, 0);
@@ -92,25 +92,24 @@ export default {
         el('li', { text: '勾选 repo 权限' }),
         el('li', { text: '生成并复制以 ghp_ 开头的字符串' }),
       ]);
-      const btn = el('button', {
-        class: 'btn btn--primary', type: 'button', text: '写入钥匙串',
-        on: {
-          click: async () => {
-            const username = st.userInput.value.trim();
-            const token = st.tokenInput.value;
-            if (!username || !token) { ui.toast('warn', '请填写用户名与 Token'); return; }
-            const ok = await ui.confirmDialog({
-              title: '确认写入 GitHub 凭据', confirmLabel: '写入钥匙串',
-              body: el('div', {}, [
-                el('p', { text: `用户名：${username}` }),
-                el('p', { class: 'muted', text: 'Token 将仅写入 macOS 钥匙串（git credential-osxkeychain），不落盘、不进日志。' }),
-              ]),
-            });
-            if (!ok) return;
-            try { await ctx.runTask('sysinit', 'store_token', { username, token }, { confirm: true }); }
-            catch { /* runTask 内部已 toast */ }
-            finally { st.tokenInput.value = ''; /* 提交后立即清空，绝不回显 / 不落浏览器本地存储 */ }
-          },
+      const btn = ui.button({
+        label: '写入钥匙串',
+        kind: 'primary',
+        onClick: async () => {
+          const username = st.userInput.value.trim();
+          const token = st.tokenInput.value;
+          if (!username || !token) { ui.toast('warn', '请填写用户名与 Token'); return; }
+          const ok = await ui.confirmDialog({
+            title: '确认写入 GitHub 凭据', confirmLabel: '写入钥匙串',
+            body: el('div', {}, [
+              el('p', { text: `用户名：${username}` }),
+              el('p', { class: 'muted', text: 'Token 将仅写入 macOS 钥匙串（git credential-osxkeychain），不落盘、不进日志。' }),
+            ]),
+          });
+          if (!ok) return;
+          try { await ctx.runTask('sysinit', 'store_token', { username, token }, { confirm: true }); }
+          catch { /* runTask 内部已 toast */ }
+          finally { st.tokenInput.value = ''; /* 提交后立即清空，绝不回显 / 不落浏览器本地存储 */ }
         },
       });
       return ui.card('GitHub 凭据', el('div', {}, [
