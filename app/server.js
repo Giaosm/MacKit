@@ -9,6 +9,7 @@ import * as store from './lib/store.js';
 import * as proxy from './lib/proxy.js';
 import * as runner from './lib/runner.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
+import { DAV_ERR } from './lib/webdav.js';
 import { parseReqUrl } from './lib/requrl.js';
 // 模块清单（web/ 下，前后端共用）：决定加载哪些模块、侧边栏有哪些入口。
 import { BACKEND_MODULES } from './web/modules.js';
@@ -253,6 +254,10 @@ const QUERY_ROUTES = Object.freeze([
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
   { path: '/api/rime/grammar', module: 'rime', query: 'grammar' },
+  {
+    path: '/api/rime/phrases', module: 'rime', query: 'phrases',
+    params: (url) => ({ mode: url.searchParams.get('mode') || '' }),
+  },
   { path: '/api/webdav/backups', module: 'backup', query: 'webdavList' },
   // 会真的去 GitHub 查一次 release（有可见的联网副作用）→ 必须由界面发起
   { path: '/api/rime/wanxiang', module: 'rime', query: 'wanxiang', guard: '查询万象拼音版本' },

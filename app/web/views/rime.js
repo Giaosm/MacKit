@@ -41,6 +41,14 @@ export default {
       checkingRice: false,
       riceScheme: 'rime_ice',
       grammar: null,
+      // 自定义短语：phrases=服务端读到的表（null=还没读），phraseMode=当前编辑哪一张，
+      // phraseDraft=表格里的草稿（输入时不重渲染，避免失焦）
+      phrases: null,
+      phraseMode: '',
+      phraseDraft: [],
+      phraseFocus: null,
+      phraseError: null,
+      phraseShowAll: false,
     };
     /** 上游是否明确「有新版」：只有这种情况才允许点更新（与 LibreTV 一致）。 */
     const hasNew = (u) => !!(u && !u.remoteError && u.upToDate === false);
@@ -76,6 +84,7 @@ export default {
         if (!S.grammarUpstream && !S.checkingGrammar) checkGrammarUpstream(false);
         if (!S.wanxiang && !S.checkingWanxiang) checkWanxiang(false);
         if (!S.rice && !S.checkingRice) checkRice(false);
+        if (!S.phrases) loadPhrases(S.phraseMode);
       } catch (err) {
         body.innerHTML = '';
         body.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` }));
@@ -96,7 +105,7 @@ export default {
         ]),
       );
       body.innerHTML = '';
-      body.append(statusCard(), distsCard(), grammarCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), distsCard(), grammarCard(), phraseCard(), skinGrid(), appearanceCard());
     }
 
     function statusCard() {
@@ -539,6 +548,213 @@ export default {
       try { await ctx.runTask('rime', 'toggle_grammar', { schema: sc.id, enabled: enable }); } catch { /* runTask 已 toast */ }
     }
 
+    // —— 自定义短语 ——
+    /** 表格默认最多渲染多少行（超出的条目照样保存，避免几千个输入框卡死；可手动展开） */
+    const PHRASE_SHOW_MAX = 500;
+    let loadingPhrases = false;
+    /** 读盘期间用户又切了表 → 记下最后一次，读完再补一次（否则下拉与内容会不一致） */
+    let queuedPhraseMode = null;
+
+    async function loadPhrases(mode) {
+      if (loadingPhrases) { queuedPhraseMode = mode; return; }
+      loadingPhrases = true;
+      render(); // 先给「读取中」反馈，别让界面看起来没反应
+      const previous = S.phrases; // 切换失败时保住旧表，否则下拉框会整个消失
+      try {
+        S.phrases = await api('GET', `/api/rime/phrases?mode=${encodeURIComponent(mode || '')}`);
+        S.phraseMode = S.phrases.mode;
+        S.phraseDraft = S.phrases.entries.map((e) => ({ text: e.text, code: e.code, weight: e.weight || '' }));
+        S.phraseError = null;
+        S.phraseShowAll = false; // 换表后回到默认的折叠状态
+      } catch (err) {
+        const msg = err.message || String(err);
+        S.phraseError = previous ? null : msg; // 旧表还在就只 toast，不把整张卡变成错误态
+        if (previous) S.phrases = previous;
+        ui.toast('warn', `读取短语表失败：${msg}`);
+      }
+      loadingPhrases = false;
+      render();
+      if (queuedPhraseMode != null) {
+        const next = queuedPhraseMode;
+        queuedPhraseMode = null;
+        loadPhrases(next);
+      }
+    }
+
+    /** 草稿是否与读盘结果不同（切换短语表前用它挡一下，避免静默丢改动） */
+    function phraseDirty() {
+      const base = (S.phrases && S.phrases.entries) || [];
+      if (base.length !== S.phraseDraft.length) return true;
+      return S.phraseDraft.some((e, i) => (e.text || '') !== base[i].text
+        || (e.code || '') !== base[i].code
+        || (e.weight || '') !== (base[i].weight || ''));
+    }
+
+    async function switchPhraseMode(next) {
+      if (next === S.phraseMode) { render(); return; }
+      if (phraseDirty()) {
+        const ok = await ui.confirmDialog({
+          title: '切换短语表',
+          confirmLabel: '放弃修改并切换',
+          body: el('p', { class: 'muted', text: '当前表格有未保存的修改，切换后会被丢弃。' }),
+        });
+        if (!ok) { render(); return; } // 重绘把下拉框还原到当前表
+      }
+      loadPhrases(next);
+    }
+
+    function phraseCard() {
+      const p = S.phrases;
+      if (!p) {
+        return ui.card('自定义短语', S.phraseError
+          ? el('div', {}, [
+            el('div', { class: 'err-box', text: `读取失败：${S.phraseError}` }),
+            el('div', { class: 'row', style: 'margin-top:8px' }, [
+              ui.button({ label: '重试', onClick: () => { S.phraseError = null; loadPhrases(S.phraseMode); } }),
+            ]),
+          ])
+          : el('div', { class: 'muted', text: '正在读取短语表…' }));
+      }
+      const sel = el('select', {
+        style: 'max-width:340px',
+        on: { change: (e) => { switchPhraseMode(e.target.value); } },
+      }, (p.files || []).map((f) => el('option', {
+        value: f.id,
+        text: `${f.label} · ${f.file}`,
+        selected: f.id === p.mode,
+      })));
+      const fileLine = el('div', { class: 'muted', style: 'font-size:12px; margin-top:4px' }, [
+        el('span', { text: `~/Library/Rime/${p.file}` }),
+        el('span', { text: p.exists ? ' · 已存在' : ' · 文件不存在，保存时自动创建（保留头部所需的最小配置）' }),
+      ]);
+      const textNodes = [];
+      const rows = [];
+      const cap = S.phraseShowAll ? S.phraseDraft.length : PHRASE_SHOW_MAX;
+      const shown = Math.min(S.phraseDraft.length, cap);
+      for (let i = 0; i < shown; i += 1) rows.push(phraseRow(i, textNodes));
+      // 空白行会被服务端丢弃，所以条数只统计真正填了内容的行
+      const filled = S.phraseDraft.filter((e) => (e.text || '').trim() || (e.code || '').trim() || (e.weight || '').trim()).length;
+
+      const save = ui.button({
+        label: `保存并重新部署（${filled} 条）`,
+        kind: 'primary',
+        disabled: loadingPhrases,
+        onClick: savePhrases,
+      });
+
+      // 新增行后把焦点落到新行的第一个输入框：render 是整页重建，等挂载完成再 focus
+      if (S.phraseFocus != null) {
+        const idx = S.phraseFocus;
+        S.phraseFocus = null;
+        setTimeout(() => { if (textNodes[idx]) textNodes[idx].focus(); }, 0);
+      }
+
+      return ui.card('自定义短语', el('div', {}, [
+        el('div', { class: 'row', style: 'gap:8px; align-items:center' }, [
+          sel,
+          loadingPhrases ? el('span', { class: 'muted', style: 'font-size:12px', text: '读取中…' }) : null,
+        ]),
+        fileLine,
+        el('div', { class: 'muted', style: 'margin-top:6px; font-size:12px' }, [
+          el('span', { text: '短语 <Tab> 编码 [<Tab> 权重]，文件即为此格式；权重可留空，越大越靠前，填负数可压到普通候选后面。' }),
+          p.mode === 'dict'
+            ? el('span', { text: ' 万象方案还支持时间占位符（\\Y-\\m-\\d）与重复语法（哈\\5），直接填在短语里即可。' })
+            : null,
+        ]),
+        S.phraseDraft.length === 0
+          ? el('div', { class: 'muted', style: 'margin-top:8px', text: '还没有短语，点下方「＋ 新增一行」开始。' })
+          // 条目多时只让表格内部滚动（表头吸顶），卡片本身不跟着变长
+          : el('div', {
+            style: 'margin-top:8px; max-height:320px; overflow-y:auto;'
+              + 'border:1px solid var(--border); border-radius:var(--radius-sm);'
+              + 'padding:0 var(--space-2) var(--space-2)',
+          }, [
+            el('div', {
+              class: 'muted',
+              style: 'position:sticky; top:0; z-index:1; background:var(--bg-elev);'
+                + 'display:grid; grid-template-columns:minmax(0,1fr) 140px 76px 30px; gap:6px;'
+                + 'font-size:11px; padding:6px 0 4px',
+            }, [
+              el('span', { text: '短语' }), el('span', { text: '编码' }),
+              el('span', { text: '权重' }), el('span', { text: '' }),
+            ]),
+            ...rows,
+          ]),
+        S.phraseDraft.length > PHRASE_SHOW_MAX
+          ? el('div', {
+            class: 'warn-box',
+            style: 'margin-top:8px; display:flex; align-items:center; gap:8px; justify-content:space-between',
+          }, [
+            el('span', {
+              text: S.phraseShowAll
+                ? `已展开全部 ${S.phraseDraft.length} 条，行数多时编辑会变慢；保存时按完整列表写入。`
+                : `共 ${S.phraseDraft.length} 条，表格只展开前 ${PHRASE_SHOW_MAX} 条，其余条目保存时按原样写入。`,
+            }),
+            ui.button({
+              label: S.phraseShowAll ? '收起' : '显示全部',
+              sm: true,
+              onClick: () => { S.phraseShowAll = !S.phraseShowAll; render(); },
+            }),
+          ])
+          : null,
+        el('div', { class: 'row section', style: 'margin-top:8px' }, [
+          ui.button({
+            label: '＋ 新增一行',
+            onClick: () => {
+              S.phraseDraft.push({ text: '', code: '', weight: '' });
+              S.phraseFocus = S.phraseDraft.length - 1;
+              render();
+              if (S.phraseDraft.length > PHRASE_SHOW_MAX && !S.phraseShowAll) {
+                ui.toast('warn', `超过 ${PHRASE_SHOW_MAX} 条：新行不在表格里显示，可点「显示全部」查看`);
+              }
+            },
+          }),
+          save,
+        ]),
+      ]));
+    }
+
+    function phraseRow(i, textNodes) {
+      const item = S.phraseDraft[i] || { text: '', code: '', weight: '' };
+      const cell = (key, placeholder) => el('input', {
+        type: 'text',
+        value: item[key] || '',
+        placeholder,
+        style: 'width:100%; font-size:12px',
+        on: { input: (e) => { S.phraseDraft[i][key] = e.target.value; } },
+      });
+      const textInput = cell('text', '短语内容');
+      textNodes.push(textInput);
+      return el('div', {
+        style: 'display:grid; grid-template-columns:minmax(0,1fr) 140px 76px 30px; gap:6px; align-items:center; margin-top:4px',
+      }, [
+        textInput,
+        cell('code', '编码'),
+        cell('weight', '权重'),
+        ui.button({
+          label: '✕', sm: true, kind: 'ghost', title: '删除这一行',
+          onClick: () => { S.phraseDraft.splice(i, 1); render(); },
+        }),
+      ]);
+    }
+
+    async function savePhrases() {
+      const p = S.phrases;
+      if (!p) return;
+      const entries = S.phraseDraft.map((e) => ({ text: e.text, code: e.code, weight: e.weight }));
+      const filled = entries.filter((e) => (e.text || '').trim() || (e.code || '').trim() || (e.weight || '').trim()).length;
+      const ok = await ui.confirmDialog({
+        title: '保存自定义短语',
+        confirmLabel: '保存并部署',
+        body: el('div', {}, [
+          el('p', { class: 'muted', text: `将写入 ~/Library/Rime/${p.file}（共 ${filled} 条，空白行自动忽略），然后重新部署输入法。` }),
+          el('p', { class: 'muted section', text: '整表覆盖：文件头部注释保留，数据行按当前列表重写。' }),
+        ]),
+      });
+      if (!ok) return;
+      try { await ctx.runTask('rime', 'save_phrases', { mode: p.mode, entries }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
+    }
+
     // 皮肤网格
     function skinGrid() {
       const list = (S.skins && S.skins.schemes) || [];
@@ -789,6 +1005,8 @@ export default {
       if (modelChanged || wanxiangChanged) { S.grammarUpstream = null; grammarUpstreamCache = { at: 0, value: null }; }
       if (wanxiangChanged) { S.wanxiang = null; wanxiangCache = { at: 0, value: null }; }
       if (riceChanged) { S.rice = null; riceCache = { at: 0, value: null }; }
+      // 保存后重新读盘（否则表格里还是保存前的草稿）
+      if (t.action === 'save_phrases' && t.status === 'ok') { S.phrases = null; }
       await load();
     });
 

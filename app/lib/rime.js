@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import * as paths from './paths.js';
 import * as exec from './exec.js';
 import { parseRimeAppearance } from './rime-appearance.js';
+import { splitPhraseFile, renderPhraseFile, normalizePhrases, defaultPhraseHeader } from './rime-phrases.js';
 
 const { ERR, AppError } = exec;
 
@@ -810,9 +811,9 @@ const WANXIANG_SCHEMA_NAMES = Object.freeze({
   wanxiang_pure: '万象拼音 Pure',
 });
 /** 安装时绝不覆盖的根级文件：用户补丁、用户词典/词频、语法模型、Rime 安装信息、
- *  以及用户手动加的自定义短语表（万象 custom_phrase.dict.yaml / 雾凇 custom_phrase.txt）。
+ *  以及用户手动加的自定义短语表（万象 custom_phrase.dict.yaml / 雾凇 custom_phrase.txt / 双拼 custom_phrase_double.txt）。
  *  两个发行版共用同一套规则 —— 切换发行版时对方的方案文件不在保护范围内，会被同名覆盖。 */
-const DIST_KEEP_RE = /^(?:user|installation)\.yaml$|\.custom\.yaml$|\.userdb$|\.gram$|^custom_phrase(?:\.dict)?\.yaml$|^custom_phrase\.txt$/;
+const DIST_KEEP_RE = /^(?:user|installation)\.yaml$|\.custom\.yaml$|\.userdb$|\.gram$|^custom_phrase(?:\.dict)?\.yaml$|^custom_phrase(?:_double)?\.txt$/;
 
 /** Rime 用户目录下的文件（两个发行版共用同一个目录） */
 const rimePath = (name) => path.join(paths.RIME_DIR, name);
@@ -1418,6 +1419,47 @@ const actions = {
     },
   },
 
+  /** 保存自定义短语表（整表覆盖）——危险操作：会覆盖用户手写的文件（confirm:true） */
+  save_phrases: {
+    title: '保存自定义短语',
+    destructive: true,
+    steps: (params) => {
+      const mode = pickPhraseMode(params.mode, readCurrentSchema());
+      const spec = PHRASE_FILES[mode];
+      if (!Array.isArray(params.entries)) {
+        throw new AppError(ERR.PARSE_FAILED, '缺少短语列表', '请刷新页面后重新编辑');
+      }
+      const norm = normalizePhrases(params.entries);
+      if (norm.error) throw new AppError(ERR.PARSE_FAILED, norm.error, '按提示改完再保存；空白行会被自动忽略');
+      return [
+        {
+          id: 'write', title: `写入 ${spec.file}`,
+          run: async (ctx) => {
+            const filePath = spec.path;
+            const existed = paths.exists(filePath);
+            // 头部（注释 / db_name / YAML 头）原样保留；文件不存在时才用最小可用头部
+            const parsed = existed ? splitPhraseFile(readBeforeOverwrite(filePath), spec.kind) : null;
+            const header = parsed && parsed.header.some((line) => line.trim() !== '')
+              ? parsed.header
+              : defaultPhraseHeader(spec.kind, spec.file);
+            // dict 缺 YAML 结束行时补上，否则写回去的文件 Rime 不认（头部其余内容已原样保留）
+            if (spec.kind === 'dict' && !header.some((line) => line.trim() === '...')) {
+              header.push('...');
+              ctx.log('warn', '原文件缺少 YAML 结束行 `...`，已补上，否则 Rime 无法把它当词库加载');
+            }
+            paths.writeText(filePath, renderPhraseFile(header, norm.entries, spec.kind));
+            ctx.log('ok', `${existed ? '已更新' : '已创建'} ${spec.file}：${norm.entries.length} 条`);
+            ctx.log('info', `文件头部注释已保留 · ${filePath}`);
+            if (norm.entries.length === 0) {
+              ctx.log('warn', '短语表为空：文件头保留，该方案暂时没有自定义短语');
+            }
+          },
+        },
+        DEPLOY_STEP,
+      ];
+    },
+  },
+
 };
 
 /** GET /api/rime/skins → SkinResult */
@@ -1492,6 +1534,57 @@ async function queryGrammarUpstream() {
     remoteError: remote.error,
     upToDate,
     modelUrl: GRAMMAR_MODEL_URL,
+    checkedAt: Date.now(),
+  };
+}
+
+// —— 自定义短语表 ——
+// 三种文件形态按「当前方案」分流：万象走 dict（支持 \Y 等占位符），双拼走 _double.txt，
+// 其余（雾凇全拼等）走 custom_phrase.txt。用户可在界面上手动切换到任意一种。
+const PHRASE_FILES = Object.freeze({
+  txt: { kind: 'txt', file: 'custom_phrase.txt', path: paths.RIME_CUSTOM_PHRASE, label: '全拼（雾凇 rime_ice 等）' },
+  dict: { kind: 'dict', file: 'custom_phrase.dict.yaml', path: paths.RIME_CUSTOM_PHRASE_DICT, label: '万象拼音（支持 \\Y 时间占位符）' },
+  double: { kind: 'txt', file: 'custom_phrase_double.txt', path: paths.RIME_CUSTOM_PHRASE_DOUBLE, label: '双拼（自然码 / 小鹤 等）' },
+});
+
+/** 当前方案默认用哪张表。 */
+function phraseModeOf(schema) {
+  if (schema && schema.startsWith('wanxiang')) return 'dict';
+  if (schema && schema.startsWith('double_pinyin')) return 'double';
+  return 'txt';
+}
+
+/** 解析 mode 参数：非法或缺省 → 按当前方案推断。 */
+function pickPhraseMode(raw, schema) {
+  const mode = String(raw == null ? '' : raw).trim();
+  return PHRASE_FILES[mode] ? mode : phraseModeOf(schema);
+}
+
+// GET /api/rime/phrases?mode=txt|dict|double → 头部之外的条目（路径 / 是否存在一并返回）。
+async function queryPhrases(params) {
+  const currentSchema = readCurrentSchema();
+  const mode = pickPhraseMode(params && params.mode, currentSchema);
+  const spec = PHRASE_FILES[mode];
+  const filePath = spec.path;
+  const exists = paths.exists(filePath);
+  // 存在但读不出来（权限 / 属主）→ 抛错，绝不返回空表害用户覆盖掉原文件
+  const text = exists ? readBeforeOverwrite(filePath) : '';
+  const { entries } = splitPhraseFile(text, spec.kind);
+  return {
+    mode,
+    kind: spec.kind,
+    file: spec.file,
+    path: filePath,
+    exists,
+    currentSchema,
+    autoMode: phraseModeOf(currentSchema),
+    entries,
+    files: Object.keys(PHRASE_FILES).map((id) => ({
+      id,
+      file: PHRASE_FILES[id].file,
+      label: PHRASE_FILES[id].label,
+      exists: paths.exists(PHRASE_FILES[id].path),
+    })),
     checkedAt: Date.now(),
   };
 }
@@ -1638,5 +1731,6 @@ export default {
     wanxiang: queryWanxiang,
     rice: queryRice,
     grammar: queryGrammar,
+    phrases: queryPhrases,
   },
 };

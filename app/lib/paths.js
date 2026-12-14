@@ -32,6 +32,10 @@ export const RIME_BUILD_DEFAULT = path.join(RIME_DIR, 'build', 'default.yaml');
 export const RIME_DEFAULT_CUSTOM = path.join(RIME_DIR, 'default.custom.yaml');
 /** F4 / Ctrl+~ 切换后由 librime 写入 var.previously_selected_schema */
 export const RIME_USER_YAML = path.join(RIME_DIR, 'user.yaml');
+/** 自定义短语表：全拼方案用 txt，万象用 dict.yaml，双拼用 _double.txt（可能尚未创建） */
+export const RIME_CUSTOM_PHRASE = path.join(RIME_DIR, 'custom_phrase.txt');
+export const RIME_CUSTOM_PHRASE_DICT = path.join(RIME_DIR, 'custom_phrase.dict.yaml');
+export const RIME_CUSTOM_PHRASE_DOUBLE = path.join(RIME_DIR, 'custom_phrase_double.txt');
 export const SQUIRREL_APP = '/Library/Input Methods/Squirrel.app';
 export const SQUIRREL_PLIST = path.join(SQUIRREL_APP, 'Contents', 'Info.plist');
 export const SQUIRREL_BIN = path.join(SQUIRREL_APP, 'Contents', 'MacOS', 'Squirrel');
