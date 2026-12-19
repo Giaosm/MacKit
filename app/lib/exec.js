@@ -337,6 +337,7 @@ export function run(bin, args, opts = {}) {
 
     const cleanup = () => {
       clearTimeout(timeoutTimer);
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
       LIVE_CHILDREN.delete(child); // 结束即注销，killAllNow 不会误伤已退出的进程
     };

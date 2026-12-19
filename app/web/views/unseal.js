@@ -62,7 +62,7 @@ export default {
     }
 
     function renderScan() {
-      scanArea.innerHTML = '';
+      scanArea.replaceChildren();
       if (S.scanning) { scanArea.append(el('div', { class: 'view-loading', text: '正在扫描应用并评估 Gatekeeper（首次可能要十几秒）…' })); return; }
       const s = S.scan;
       if (!s) return;
@@ -118,7 +118,7 @@ export default {
     async function runPrecheck() {
       if (!S.paths.length) { S.items = []; render(); return; }
       const my = ++precheckSeq;
-      pendingBox.innerHTML = '';
+      pendingBox.replaceChildren();
       pendingBox.append(el('div', { class: 'view-loading', text: '正在预检…' }));
       let items;
       const qs = new URLSearchParams();
@@ -126,7 +126,7 @@ export default {
       try { items = (await api('GET', `/api/unseal/precheck?${qs.toString()}`)).items || []; }
       catch (err) {
         if (my !== precheckSeq) return;
-        pendingBox.innerHTML = '';
+        pendingBox.replaceChildren();
         pendingBox.append(el('div', { class: 'err-box', text: `预检失败：${err.message || err}` }));
         return;
       }
@@ -139,7 +139,7 @@ export default {
     function render() { renderPending(); renderResult(); }
 
     function renderPending() {
-      pendingBox.innerHTML = '';
+      pendingBox.replaceChildren();
       const items = S.items || [];
       if (!items.length) return;
       const list = el('ul', { class: 'filelist' }, items.map((it) => {
@@ -199,7 +199,7 @@ export default {
     }
 
     function renderResult() {
-      resultBox.innerHTML = '';
+      resultBox.replaceChildren();
       const t = ctx.state.task;
       if (!t || t.module !== 'unseal') return;
       const steps = t.steps || [];

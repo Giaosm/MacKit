@@ -9,7 +9,7 @@ import * as store from './lib/store.js';
 import * as proxy from './lib/proxy.js';
 import * as runner from './lib/runner.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
-import { DAV_ERR } from './lib/webdav.js';
+import { DAV_ERR, urlHasCredentials, validateDavUrl } from './lib/webdav.js';
 import { parseReqUrl } from './lib/requrl.js';
 // 模块清单（web/ 下，前后端共用）：决定加载哪些模块、侧边栏有哪些入口。
 import { BACKEND_MODULES } from './web/modules.js';
@@ -447,7 +447,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 function checkApiOrigin(req) {
   const host = String(req.headers.host || '');
   const hostname = host.replace(/:\d+$/, '').toLowerCase();
-  if (hostname && !LOOPBACK_HOSTS.has(hostname)) {
+  if (!hostname || !LOOPBACK_HOSTS.has(hostname)) {
     throw new AppError(ERR.FORBIDDEN, '仅允许从本机访问');
   }
   const origin = req.headers.origin;

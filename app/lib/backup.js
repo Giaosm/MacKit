@@ -17,10 +17,11 @@ const PAYLOAD_TYPE = 'rime-userdata';
 const PAYLOAD_VERSION = 1;
 
 /** 备份包里允许出现的根级名字（与安装保护名单里的「不可重建」数据一致）。 */
-function isUserDataName(name) {
+export function isUserDataName(name) {
   return /^[^/\\]+\.userdb$/.test(name)
     || /^custom_phrase(?:\.dict)?\.yaml$/.test(name)
-    || name === 'custom_phrase.txt';
+    || name === 'custom_phrase.txt'
+    || name === 'custom_phrase_double.txt';
 }
 
 function userDataNames() {
@@ -104,13 +105,51 @@ async function stopSquirrel(ctx) {
   const ps = await exec.run('ps', ['-axo', 'pid=,command='], { timeoutMs: 15_000 });
   const pids = String(ps.stdout || '').split('\n')
     .map((line) => /^\s*(\d+)\s+(.+)$/.exec(line))
-    .filter((m) => m && m[2].trim() === paths.SQUIRREL_BIN)
+    .filter((m) => m && (m[2].trim() === paths.SQUIRREL_BIN || m[2].trim().startsWith(`${paths.SQUIRREL_BIN} `)))
     .map((m) => Number(m[1]));
   for (const pid of pids) {
     try { process.kill(pid, 'SIGTERM'); ctx.log('info', `已关闭鼠须管（pid ${pid}）`); }
     catch { /* 已退出 */ }
   }
-  if (!pids.length) ctx.log('info', '鼠须管当前没在运行，无需关闭');
+  if (!pids.length) { ctx.log('info', '鼠须管当前没在运行，无需关闭'); return; }
+
+  const waitGone = async (list, timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!list.some((pid) => exec.isPidAlive(pid))) return true;
+      if (ctx.signal && ctx.signal.aborted) throw new AppError(ERR.CANCELLED, '任务已取消');
+      await new Promise((resolve) => { setTimeout(resolve, 150); });
+    }
+    return !list.some((pid) => exec.isPidAlive(pid));
+  };
+  if (await waitGone(pids, 5_000)) { ctx.log('ok', '鼠须管已退出'); return; }
+
+  const alive = pids.filter((pid) => exec.isPidAlive(pid));
+  ctx.log('warn', `鼠须管未在 5s 内退出（pid ${alive.join('、')}），尝试强制结束`);
+  for (const pid of alive) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ } }
+  if (!(await waitGone(alive, 1_500))) {
+    const left = alive.filter((pid) => exec.isPidAlive(pid));
+    throw new AppError(ERR.CMD_FAILED, '无法关闭鼠须管，已中止恢复以免损坏用户词库',
+      `仍存活的 pid：${left.join('、')}；请手动退出鼠须管后重试`);
+  }
+  ctx.log('ok', '鼠须管已强制退出');
+}
+
+/** 可被任务取消打断的等待（上传重名重试等场景用）。 */
+function abortableSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) { reject(new AppError(ERR.CANCELLED, '任务已取消')); return; }
+    let timer = null;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new AppError(ERR.CANCELLED, '任务已取消'));
+    };
+    timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 async function readConfig(ctx) {
@@ -141,7 +180,7 @@ async function uploadNow(ctx, cfg, avoidName = null) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const { items } = await webdav.listBackups(cfg, { signal: ctx.signal });
     if (name !== avoidName && !items.some((it) => it.name === name)) break;
-    await new Promise((resolve) => { setTimeout(resolve, 1_100); });
+    await abortableSleep(1_100, ctx.signal);
     name = webdav.buildBackupName();
   }
   ctx.log('info', `待上传：${name}（${Object.keys(payload.files).length} 项用户数据）`);

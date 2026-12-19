@@ -13,23 +13,23 @@ export default {
 
     // 数据加载
     async function load() {
-      body.innerHTML = '';
+      body.replaceChildren();
       body.append(el('div', { class: 'view-loading', text: '正在读取系统状态…' }));
       try { st.data = await api('GET', '/api/sysinit/state'); }
-      catch (err) { body.innerHTML = ''; body.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` })); return; }
+      catch (err) { body.replaceChildren(); body.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` })); return; }
       render();
     }
 
     function render() {
       const d = st.data || {};
-      head.innerHTML = '';
+      head.replaceChildren();
       head.append(
         el('div', {}, [
           el('h1', { text: '系统初始化' }),
           el('div', { class: 'muted', text: 'Git 全局配置与 GitHub 凭据。出网自动跟随 macOS 系统代理；只开 TUN 时直接走虚拟网卡。' }),
         ]),
       );
-      body.innerHTML = '';
+      body.replaceChildren();
       body.append(gitSection(d.gitForm || [], d.git || {}), tokenSection(d));
     }
 
@@ -85,12 +85,12 @@ export default {
     // GitHub 凭据
     function tokenSection(d) {
       st.userInput = el('input', { type: 'text', placeholder: 'GitHub 用户名', style: 'min-width:180px', autocomplete: 'off' });
-      st.tokenInput = el('input', { type: 'password', placeholder: 'ghp_…（不会回显）', style: 'min-width:240px', autocomplete: 'off' });
+      st.tokenInput = el('input', { type: 'password', placeholder: 'github_pat_…（不会回显）', style: 'min-width:240px', autocomplete: 'off' });
       const steps = el('ol', { class: 'card__rows muted' }, [
-        el('li', { text: '打开 GitHub 设置 → Developer settings' }),
-        el('li', { text: 'Personal access tokens → Tokens (classic) → Generate new token' }),
-        el('li', { text: '勾选 repo 权限' }),
-        el('li', { text: '生成并复制以 ghp_ 开头的字符串' }),
+        el('li', { text: '打开 GitHub 设置 → Developer settings → Personal access tokens → Fine-grained tokens' }),
+        el('li', { text: 'Generate new token，Repository access 选需要的仓库（或 All repositories）' }),
+        el('li', { text: 'Repository permissions：Contents 设为 Read and write（推送 .github/workflows 时再加 Workflows）' }),
+        el('li', { text: '生成并复制 Token（github_pat_ 开头；classic 的 ghp_ 也可用）' }),
       ]);
       const btn = ui.button({
         label: '写入钥匙串',

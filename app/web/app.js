@@ -11,18 +11,31 @@ const TOAST_MS = 4200;
 
 /** 内联 SVG 图标（零外链）。 */
 const ICON = {
-  backups: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
-  gear: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15H2.8a2 2 0 1 1 0-4H3a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.1V4a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20.9 11h.1a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4.9z"/></svg>',
-  ime: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h1M11 9h1M15 9h2"/><path d="M7 13h10"/></svg>',
-  lock: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
-  tv: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="13" rx="2.5"/><path d="m8 3 4 4 4-4"/><path d="M8 11.5h3"/></svg>',
-  film: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="M7 4.5v15M17 4.5v15"/><path d="M2.5 9.5h4.5M2.5 14.5h4.5M17 9.5h4.5M17 14.5h4.5"/></svg>',
+  backups: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
+  gear: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15H2.8a2 2 0 1 1 0-4H3a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.1V4a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20.9 11h.1a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4.9z"/></svg>',
+  ime: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h1M11 9h1M15 9h2"/><path d="M7 13h10"/></svg>',
+  lock: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+  tv: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="13" rx="2.5"/><path d="m8 3 4 4 4-4"/><path d="M8 11.5h3"/></svg>',
+  film: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="M7 4.5v15M17 4.5v15"/><path d="M2.5 9.5h4.5M2.5 14.5h4.5M17 9.5h4.5M17 14.5h4.5"/></svg>',
 };
 
 // 侧边栏导航 / 视图注册表 —— **都由模块清单派生**（`web/modules.js`，前后端共用）。
 /** 前端侧的路由 id（清单里没有额外指定 viewId 的模块）。 */
 const viewIdOf = (m) => m.viewId || m.id;
-const NAV = NAV_MODULES.map((m) => ({ id: viewIdOf(m), title: m.title, icon: m.icon ? ICON[m.icon] : null }));
+const NAV = NAV_MODULES.map((m) => ({ id: viewIdOf(m), title: m.title, icon: m.icon ? (ICON[m.icon] || null) : null }));
+
+/** 把写死的 SVG 标记解析为 SVG DOM 节点（不使用 innerHTML；解析失败返回 null）。 */
+const SVG_PARSER = new DOMParser();
+function iconNode(markup) {
+  if (!markup) return null;
+  try {
+    const doc = SVG_PARSER.parseFromString(String(markup), 'image/svg+xml');
+    if (!doc || doc.getElementsByTagName('parsererror').length > 0) return null;
+    const root = doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') return null;
+    return document.importNode(root, true);
+  } catch { return null; }
+}
 
 /** 动态导入的路径来自清单（`./views/xxx.js`，相对于本文件解析）；没有独立页面的模块不在此表。 */
 const VIEW_MODULES = Object.fromEntries(
@@ -70,7 +83,6 @@ function el(tag, props = {}, children = []) {
     if (v === null || v === undefined) continue;
     if (k === 'class') n.className = v;
     else if (k === 'text') n.textContent = String(v);
-    else if (k === 'html') n.innerHTML = String(v);
     else if (k === 'on') for (const [ev, fn] of Object.entries(v)) n.addEventListener(ev, fn);
     else if (k === 'dataset') Object.assign(n.dataset, v);
     else if (k in n && k !== 'list') n[k] = v;
@@ -145,7 +157,7 @@ function modal({ title, body, actions = [], danger = false, width }) {
     const close = (val) => {
       if (closed) return;              // 幂等：叠加打开时可能被新旧两条路径同时调用
       closed = true;
-      dom.modalHost.hidden = true; dom.modalHost.innerHTML = '';
+      dom.modalHost.hidden = true; dom.modalHost.replaceChildren();
       document.removeEventListener('keydown', onKey);
       if (activeModalClose === close) activeModalClose = null;
       resolve(val);
@@ -161,7 +173,7 @@ function modal({ title, body, actions = [], danger = false, width }) {
       }));
     }
     card.append(foot);
-    dom.modalHost.hidden = false; dom.modalHost.innerHTML = ''; dom.modalHost.append(card);
+    dom.modalHost.hidden = false; dom.modalHost.replaceChildren(); dom.modalHost.append(card);
     const onKey = (e) => { if (e.key === 'Escape') close(null); };
     document.addEventListener('keydown', onKey);
     dom.modalHost.onclick = (e) => { if (e.target === dom.modalHost) close(null); };
@@ -274,7 +286,7 @@ let logOrder = [];
 // 后端管内存缓冲，这里管浏览器侧 —— 实时日志逐条推送，不设上限会把数组与 DOM 节点堆爆）。
 const LOG_MAX = 2000;
 function showLogEmpty() {
-  dom.logList.innerHTML = '';
+  dom.logList.replaceChildren();
   dom.logList.append(el('li', { class: 'loglist__empty', text: '暂无日志 · 任务开始后日志会实时显示在这里' }));
 }
 function appendLogLine(line) {
@@ -365,9 +377,15 @@ function attach(taskId, opts = {}) {
       retries = 0;
       pollHealth(); // 顺带把顶栏从「日志流中断…」恢复成真实服务状态
     };
+    let fallbackStarted = false;
     let fallbackRunning = false;
     let fallbackTries = 0;
     const FALLBACK_MAX_TRIES = 450;   // 450 × 2s = 15 分钟
+    const startFallback = () => {
+      if (settled || fallbackStarted) return;
+      fallbackStarted = true;
+      fallback();
+    };
     const fallback = async () => {
       if (settled || fallbackRunning) return;
       fallbackRunning = true;
@@ -409,9 +427,9 @@ function attach(taskId, opts = {}) {
     es.onerror = () => {
       if (settled) return;
       // readyState 已 CLOSED = 浏览器放弃重连（任务不存在 / 服务已退出）→ 立即兜底
-      if (es.readyState === EventSource.CLOSED) { fallback(); return; }
+      if (es.readyState === EventSource.CLOSED) { startFallback(); return; }
       retries += 1;
-      if (retries > SSE_MAX_RETRY) { fallback(); return; }  // 连续中断超上限 → 兜底，不再无限重试
+      if (retries > SSE_MAX_RETRY) { startFallback(); return; }  // 连续中断超上限 → 兜底，不再无限重试
       setService('warn', `日志流中断，正在重连…（${retries}/${SSE_MAX_RETRY}）`);
     };
   });
@@ -443,7 +461,7 @@ async function refreshHistory() {
   renderHistory();
 }
 function renderHistory() {
-  dom.historyList.innerHTML = '';
+  dom.historyList.replaceChildren();
   if (!state.history.length) { dom.historyList.append(el('li', { class: 'history__empty', text: '📋 暂无任务记录' })); startRelTimer(); return; }
   // 条数上限由后端 store.HISTORY_KEEP 在写盘时裁剪（/api/history 返回的已是最多 10 条），前端不重复设限
   for (const h of state.history) {
@@ -645,12 +663,16 @@ async function restartService() {
 
 // 路由 + 视图注册
 function buildNav() {
-  dom.nav.innerHTML = '';
+  dom.nav.replaceChildren();
   for (const item of NAV) {
+    const icon = item.icon ? iconNode(item.icon) : null;
     dom.nav.append(el('button', {
       class: `nav__item${state.view === item.id ? ' is-active' : ''}`, type: 'button', dataset: { view: item.id },
       on: { click: () => { location.hash = `#/${item.id}`; } },
-    }, [el('span', { class: 'nav__icon', html: item.icon }), el('span', { text: item.title })]));
+    }, [
+      el('span', { class: 'nav__icon' }, icon ? [icon] : []),
+      el('span', { text: item.title }),
+    ]));
   }
 }
 function hashView() {
@@ -669,28 +691,28 @@ async function route() {
     try { state.viewInstance.unmount(); } catch (e) { console.error(e); }
   }
   state.view = id; state.viewInstance = null; buildNav();
-  dom.main.innerHTML = '';
+  dom.main.replaceChildren();
   dom.main.append(el('div', { class: 'view-loading', text: '正在载入…' }));
   let mod;
   try { mod = await VIEW_MODULES[id](); }
   catch (err) {
     if (token !== routeToken) return;   // 已被更新的路由取代：不要动 DOM（否则会抹掉新视图）
-    dom.main.innerHTML = '';
+    dom.main.replaceChildren();
     dom.main.append(emptyState({ icon: '🚧', title: '该视图尚未实现', text: `views/${id}.js 加载失败或不存在（${err && err.message}）。` }));
     return;
   }
   if (token !== routeToken) return;
   const view = mod && mod.default;
   if (!view || typeof view.mount !== 'function') {
-    dom.main.innerHTML = '';
+    dom.main.replaceChildren();
     dom.main.append(emptyState({ icon: '🚧', title: '视图契约不完整', text: `views/${id}.js 需默认导出 { id, title, mount(root, ctx) }。` }));
     return;
   }
   if (view.title) { const item = NAV.find((n) => n.id === id); if (item) item.title = view.title; buildNav(); }
-  dom.main.innerHTML = '';
+  dom.main.replaceChildren();
   const root = el('div');
   dom.main.append(root);
-  // 上面那句 innerHTML='' 把横幅节点从 DOM 里摘掉了（引用还在），这里清掉引用并按最新体检结果重申。
+  // 上面那句 replaceChildren() 把横幅节点从 DOM 里摘掉了（引用还在），这里清掉引用并按最新体检结果重申。
   healthBannerNode = null;
   syncHealthBanners();
   const subs = [];
@@ -735,7 +757,7 @@ async function initUpdateChip(force = false) {
   try { s = await api('GET', `/api/selfupdate/status${force ? '?force=1' : ''}`); }
   catch { s = null; }
 
-  box.innerHTML = '';
+  box.replaceChildren();
   box.hidden = false;
   const commit = (s && s.head && s.head.commit) || null;
   const ver = el('span', {

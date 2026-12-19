@@ -33,7 +33,7 @@ const VERSION_DIR_RE = /^\d+(?:\.\d+)*$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 版本号比较（点分段按数值，不看字符串：2.9.0 < 2.10.0）。 */
-function cmpVersion(a, b) {
+export function cmpVersion(a, b) {
   const pa = String(a).split('.').map((n) => Number.parseInt(n, 10) || 0);
   const pb = String(b).split('.').map((n) => Number.parseInt(n, 10) || 0);
   const len = Math.max(pa.length, pb.length);
@@ -323,11 +323,17 @@ async function prepareVersion(ctx, rel) {
 
     // 校验：有 SHA256SUMS 就一定用；拿不到（网络问题）只告警不中断 —— 但也明确告诉用户
     if (rel.sumsUrl) {
-      const sumsRes = await runNet(ctx, '获取校验和', ['-fsSL', '--max-time', '60', rel.sumsUrl], { timeoutMs: 90_000 });
-      const expected = sumsRes.code === 0 ? findExpectedHash(sumsRes.stdout, rel.asset.name) : null;
-      if (!expected) {
+      let sumsRes = null;
+      try {
+        sumsRes = await runNet(ctx, '获取校验和', ['-fsSL', '--max-time', '60', rel.sumsUrl], { timeoutMs: 90_000 });
+      } catch (err) {
+        const detail = (err && (err.detail || err.message)) || '网络错误';
+        ctx.log('warn', `获取 SHA256SUMS 失败（${detail}），跳过完整性校验`);
+      }
+      const expected = sumsRes && sumsRes.code === 0 ? findExpectedHash(sumsRes.stdout, rel.asset.name) : null;
+      if (sumsRes && sumsRes.code === 0 && !expected) {
         ctx.log('warn', '未能从 SHA256SUMS 中取到校验值，跳过完整性校验');
-      } else {
+      } else if (expected) {
         const actual = crypto.createHash('sha256').update(fs.readFileSync(tmp)).digest('hex');
         if (actual !== expected) {
           throw new AppError(ERR.PARSE_FAILED, 'SHA256 校验失败，包可能被篡改或下载不完整',
@@ -416,7 +422,7 @@ async function startVersion(ctx, version) {
     throw new AppError(ERR.CMD_FAILED, '启动失败：端口未就绪', tailText(20) || '日志为空');
   }
   ctx.log('ok', `LibreTV v${info.version || version} 已就绪：http://127.0.0.1:${port}`);
-  ctx.log('info', `访问密码：${password}（也可在页面「访问密码」一栏查看 / 复制）`);
+  ctx.log('info', '访问密码可在页面「访问密码」一栏查看 / 复制');
   if (st.lan) ctx.log('warn', `已允许局域网访问：同网段设备可用 http://<本机IP>:${port} 打开`);
   return { port, info };
 }
@@ -558,10 +564,13 @@ const actions = {
             const wasRunning = prev.pid ? await pidOwnedByUs(prev.pid) : false;
             // <= 0：上游不比本地新就不动。用 === 0 的话，本地版本比上游新时会被「降级」过去
             if (prevVersion && cmpVersion(slot.version, prevVersion) <= 0 && versionReady(slot.version)) {
-              ctx.log('info', `已是最新版本 v${slot.version}，无需切换`);
+              const cmp = cmpVersion(slot.version, prevVersion);
+              ctx.log('info', cmp === 0
+                ? `已是最新版本 v${prevVersion}，无需切换`
+                : `本地版本 v${prevVersion} 比上游 v${slot.version} 更新，保持本地版本`);
               if (!wasRunning) {
                 ctx.log('info', '顺带启动服务');
-                await startVersion(ctx, slot.version);
+                await startVersion(ctx, prevVersion);
               }
               return;
             }
@@ -637,7 +646,7 @@ const actions = {
             throw new AppError(ERR.PARSE_FAILED, '访问密码至少 6 位');
           }
           patch.password = pw || genPassword();
-          ctx.log('ok', pw ? '访问密码已更新' : `已重置为随机密码：${patch.password}`);
+          ctx.log('ok', pw ? '访问密码已更新' : '已重置为随机密码（可在页面「访问密码」一栏查看）');
         }
         if (params && params.port !== undefined && params.port !== null && params.port !== '') {
           const port = Number(params.port);

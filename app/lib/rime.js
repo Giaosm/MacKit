@@ -259,6 +259,27 @@ function readSkins() {
 }
 
 // 在 `parent:` **嵌套块**里落地 `parent/child` 键：
+/** 取行尾注释（`key: v # 注释` → ` # 注释`）；引号内的 `#` 不算。无注释返回 ''。 */
+function trailingYamlComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === "'" && !inDouble) inSingle = !inSingle;
+    else if (c === '"' && !inSingle) inDouble = !inDouble;
+    else if (c === '#' && !inSingle && !inDouble && i > 0 && /\s/.test(line[i - 1])) return line.slice(i - 1);
+  }
+  return '';
+}
+
+/** 定位顶层 `patch:` 行（允许行尾注释）。 */
+function findPatchLine(lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^patch\s*:/.test(lines[i])) return i;
+  }
+  return -1;
+}
+
 function patchYamlNested(lines, key, value) {
   const segs = String(key).split('/');
   if (segs.length !== 2) return null;
@@ -291,7 +312,7 @@ function patchYamlNested(lines, key, value) {
 }
 
 // patch_yaml：命中 `^\s*<key>:` 则原地替换该行值（保留行尾注释），
-function patchYaml(text, key, value) {
+export function patchYaml(text, key, value) {
   let lines = String(text == null ? '' : text).split('\n');
   if (lines.length === 1 && lines[0] === '') lines = []; // 空文件：不留前导空行
   const re = new RegExp(`^(\\s*)${escapeRe(key)}:`);
@@ -549,8 +570,8 @@ function grammarState(schema) {
 /** 重写 <schema>.custom.yaml 里的 patch.grammar；其余内容（含注释、别的补丁）原样保留。 */
 function writeGrammarPatch(schema, enabled) {
   const file = rimePath(schema + '.custom.yaml');
-  const raw = readTextSafe(file);
-  const lines = (raw === null ? 'patch:\n' : raw).split('\n');
+  const raw = readBeforeOverwrite(file);
+  const lines = (raw === '' ? 'patch:\n' : raw).split('\n');
 
   let patchAt = -1;
   let patchIndent = 0;
@@ -1009,8 +1030,8 @@ function removeSchemaFromList(text, schema) {
 
 function disableSchema(schema) {
   const custom = rimePath('default.custom.yaml');
-  const raw = readTextSafe(custom);
-  let next = raw === null ? null : removeSchemaFromList(raw, schema);
+  const raw = readBeforeOverwrite(custom);
+  let next = raw === '' ? null : removeSchemaFromList(raw, schema);
   if (next === null) {
     // 没有补丁或补丁里没这条：按当前实际选单重建一份，排除目标
     const rest = listedSchemas().filter((s) => s !== schema && paths.exists(rimePath(s + '.schema.yaml')));
@@ -1646,7 +1667,7 @@ async function queryAppearance() {
     }),
     riceSchemes: Object.entries(RICE_SCHEMA_NAMES).map(([id, label]) => ({
       id, label, installed: isInstalled(id),
-      ready: paths.exists(RICE_BASELINE) && paths.exists(rimePath(id + '.schema.yaml')),
+      ready: paths.exists(rimePath(id + '.schema.yaml')),
     })),
   };
 }
@@ -1660,7 +1681,9 @@ async function queryWanxiang() {
   let remoteError = null;
   try {
     const rel = await fetchWanxiangRelease();
-    const asset = rel.assetOf('rime-wanxiang-base.zip');
+    const ed = readWanxiangEdition();
+    const assetFile = (WANXIANG_EDITIONS[ed] && WANXIANG_EDITIONS[ed].file) || 'rime-wanxiang-base.zip';
+    const asset = rel.assetOf(assetFile);
     latest = { tag: rel.tag, publishedAt: rel.publishedAt, size: asset ? asset.size : null };
   } catch (err) {
     remoteError = err && err.message ? err.message : String(err);

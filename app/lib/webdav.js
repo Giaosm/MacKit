@@ -298,8 +298,16 @@ function assertOk(res, okCodes) {
   throw httpError(res.status, res);
 }
 
+/** 跟随的重定向状态码（限同主机且不允许 https → http 降级）。 */
+const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
+
 // 通用 HTTP(S) 请求封装（PROPFIND / PUT / GET / MKCOL / DELETE 共用）。
 function request(url, opts = {}) {
+  return requestWithRedirects(url, opts, 0);
+}
+
+function requestWithRedirects(url, opts, depth) {
   return new Promise((resolve, reject) => {
     let u;
     try {
@@ -363,9 +371,33 @@ function request(url, opts = {}) {
           chunks.push(c);
         });
         res.on('end', () => {
+          const status = res.statusCode || 0;
+          const headers = res.headers || {};
+          const location = headers.location;
+          if (REDIRECT_CODES.has(status) && location && depth < MAX_REDIRECTS) {
+            let cur = null;
+            let next = null;
+            try {
+              cur = new URL(url);
+              next = new URL(String(location), cur);
+            } catch {
+              settle(() => reject(new AppError(DAV_ERR.PARSE, '服务器返回了无效的重定向地址', String(location))));
+              return;
+            }
+            const protoOk = next.protocol === 'http:' || next.protocol === 'https:';
+            const sameHost = next.hostname.toLowerCase() === cur.hostname.toLowerCase();
+            const downgrade = cur.protocol === 'https:' && next.protocol !== 'https:';
+            if (!protoOk || !sameHost || downgrade) {
+              settle(() => reject(new AppError(DAV_ERR.PARSE,
+                '服务器要求跳转到不安全的地址，请直接填写最终可用的 WebDAV 地址', next.href)));
+              return;
+            }
+            settle(() => resolve(requestWithRedirects(next.href, opts, depth + 1)));
+            return;
+          }
           settle(() => resolve({
-            status: res.statusCode || 0,
-            headers: res.headers || {},
+            status,
+            headers,
             body: Buffer.concat(chunks),
           }));
         });

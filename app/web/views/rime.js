@@ -57,12 +57,14 @@ export default {
     root.append(head, body);
 
     // 数据
-    /** 重入保护：任务 done 事件可能连发，重复 load 会重复请求并反复重建整页 DOM */
+    /** 重入保护：任务 done 事件可能连发，重复 load 会重复请求并反复重建整页 DOM；期间的调用排队补跑一次 */
     let loading = false;
+    let queuedLoad = false;
     async function load() {
-      if (loading) return;
+      if (loading) { queuedLoad = true; return; }
       loading = true;
-      body.innerHTML = '';
+      queuedLoad = false;
+      body.replaceChildren();
       body.append(el('div', { class: 'view-loading', text: '正在读取 Rime 状态…' }));
       try {
         const [status, skins, appearance, grammar] = await Promise.all([
@@ -86,17 +88,18 @@ export default {
         if (!S.rice && !S.checkingRice) checkRice(false);
         if (!S.phrases) loadPhrases(S.phraseMode);
       } catch (err) {
-        body.innerHTML = '';
+        body.replaceChildren();
         body.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` }));
       } finally {
         loading = false;
+        if (queuedLoad) { queuedLoad = false; load(); }
       }
     }
     const gated = () => !!(S.status && S.status.mainSchemaExists === false);     // 主方案缺失 → 置灰
 
     // 渲染
     function render() {
-      head.innerHTML = '';
+      head.replaceChildren();
       head.append(
         el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '万象 / 雾凇 · 语法模型 · 外观' })]),
         el('div', { class: 'row' }, [
@@ -104,7 +107,7 @@ export default {
           ui.button({ label: '⟳ 重新检测', onClick: load }),
         ]),
       );
-      body.innerHTML = '';
+      body.replaceChildren();
       body.append(statusCard(), distsCard(), grammarCard(), phraseCard(), skinGrid(), appearanceCard());
     }
 
@@ -155,7 +158,12 @@ export default {
           else ui.toast('warn', '万象模型有新版本，可点「⬆ 更新万象模型」');
         }
       } catch (err) {
-        if (showToast) ui.toast('warn', `检查模型更新失败：${err.message || err}`);
+        const msg = err.message || String(err);
+        S.grammarUpstream = {
+          remoteError: msg, installed: false, upToDate: null,
+          localSize: null, localMtime: null, remoteSize: null, remoteUpdatedAt: null,
+        };
+        if (showToast) ui.toast('warn', `检查模型更新失败：${msg}`);
       }
       S.checkingGrammar = false;
       render();
@@ -198,7 +206,7 @@ export default {
       ]));
     }
 
-    function distRow(label, sel, installBtn, checkBtn, stateLine, upstreamLine) {
+    function distRow(label, sel, installBtn, checkBtn, upstreamLine) {
       return el('div', {
         style: 'display:flex; align-items:center; gap:8px; flex-wrap:wrap',
       }, [
@@ -206,18 +214,8 @@ export default {
         sel,
         installBtn,
         checkBtn,
-        el('div', { style: 'flex:1; min-width:220px' }, [stateLine, upstreamLine]),
+        el('div', { style: 'flex:1; min-width:220px' }, [upstreamLine]),
       ]);
-    }
-
-    function distStateLine(text) {
-      return el('div', { class: 'muted', style: 'margin-bottom:2px', text });
-    }
-
-    function distState(id, enabled, ready, extra) {
-      if (enabled) return `已启用：${id}${extra || ''}`;
-      if (ready) return `本地已有：${id}（未启用）`;
-      return '未安装';
     }
 
     function distButtonTitle(kind, enabled, ready, upstream) {
@@ -293,10 +291,7 @@ export default {
         disabled: S.checkingWanxiang,
         onClick: () => checkWanxiang(true),
       });
-      const schemaId = (chosenEdition && chosenEdition.schema) || st.wanxiangSchema || (w && w.schema) || '';
-      const stateLine = distStateLine(distState(schemaId, enabled, ready,
-        st.wanxiangVersion ? `（v${st.wanxiangVersion}）` : ''));
-      return distRow('万象', sel, installBtn, checkBtn, stateLine, wanxiangUpstreamLine());
+      return distRow('万象', sel, installBtn, checkBtn, wanxiangUpstreamLine());
     }
 
     function riceRow() {
@@ -337,9 +332,7 @@ export default {
         disabled: S.checkingRice,
         onClick: () => checkRice(true),
       });
-      const stateLine = distStateLine(distState(schemeId, enabled, ready,
-        st.riceVersion ? `（词库 ${st.riceVersion}）` : ''));
-      return distRow('雾凇', sel, installBtn, checkBtn, stateLine, riceUpstreamLine());
+      return distRow('雾凇', sel, installBtn, checkBtn, riceUpstreamLine());
     }
 
     function riceUpstreamLine() {
@@ -385,7 +378,9 @@ export default {
           else ui.toast('warn', '上游 main 有新提交，可点「⬆ 更新雾凇拼音」');
         }
       } catch (err) {
-        if (showToast) ui.toast('warn', `检查雾凇拼音版本失败：${err.message || err}`);
+        const msg = err.message || String(err);
+        S.rice = { remoteError: msg, installed: false, upToDate: null, latest: null, baseline: null };
+        if (showToast) ui.toast('warn', `检查雾凇拼音版本失败：${msg}`);
       }
       S.checkingRice = false;
       render();
@@ -444,7 +439,9 @@ export default {
           else ui.toast('warn', '万象拼音有新版本，可点「⬆ 更新万象拼音」');
         }
       } catch (err) {
-        if (showToast) ui.toast('warn', `检查万象拼音版本失败：${err.message || err}`);
+        const msg = err.message || String(err);
+        S.wanxiang = { remoteError: msg, installed: false, upToDate: null, latest: null, localVersion: null };
+        if (showToast) ui.toast('warn', `检查万象拼音版本失败：${msg}`);
       }
       S.checkingWanxiang = false;
       render();

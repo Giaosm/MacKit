@@ -56,7 +56,7 @@ function openRecordsModal(ctx) {
     // 刷新按钮的可见反馈（本项目原则：任何刷新按钮都不能「点了没反应」）
     ui.setButton(refreshBtn, { label: '⏳ 刷新中…', disabled: true });
     setStat('');
-    host.innerHTML = '';
+    host.replaceChildren();
     host.append(el('div', { class: 'view-loading', text: '正在读取远程备份…' }));
     try {
       const data = await api('GET', '/api/webdav/backups');
@@ -65,7 +65,7 @@ function openRecordsModal(ctx) {
     } catch (err) {
       if (!host.isConnected) return;
       setStat('');
-      host.innerHTML = '';
+      host.replaceChildren();
       host.append(el('div', { class: 'err-box', text: `读取失败：${err.message || err}` }));
       host.append(el('div', { class: 'muted section', text: '请检查「配置 WEBDAV」中的地址与凭据，或稍后点「刷新」重试。' }));
     } finally {
@@ -75,7 +75,7 @@ function openRecordsModal(ctx) {
   }
 
   function renderList(data) {
-    host.innerHTML = '';
+    host.replaceChildren();
     if (!data || data.configured === false) {
       setStat('');
       host.append(ui.empty({
@@ -185,7 +185,7 @@ function openSettingsModal(ctx) {
   const setStatus = (text) => { statusEl.textContent = text || ''; };
 
   function renderForm(cfg) {
-    bodyHost.innerHTML = '';
+    bodyHost.replaceChildren();
     const urlInput = el('input', {
       type: 'text', placeholder: 'https://nas.example.com/dav/',
       value: cfg.url || '', autocomplete: 'off',
@@ -212,7 +212,7 @@ function openSettingsModal(ctx) {
     // http://（明文）实时告警
     const httpWarn = el('div');
     const refreshHttpWarn = () => {
-      httpWarn.innerHTML = '';
+      httpWarn.replaceChildren();
       if (/^http:\/\//i.test(urlInput.value.trim())) {
         httpWarn.append(el('div', { class: 'warn-box section', text: '未加密：凭据将以 Base64 明文传输，建议改用 https。' }));
       }
@@ -248,7 +248,7 @@ function openSettingsModal(ctx) {
   }
 
   async function load() {
-    bodyHost.innerHTML = '';
+    bodyHost.replaceChildren();
     bodyHost.append(el('div', { class: 'view-loading', text: '正在读取 WebDAV 配置…' }));
     try {
       const cfg = await api('GET', '/api/webdav/config');
@@ -256,7 +256,7 @@ function openSettingsModal(ctx) {
       renderForm(cfg || {});
     } catch (err) {
       if (!bodyHost.isConnected) return;
-      bodyHost.innerHTML = '';
+      bodyHost.replaceChildren();
       bodyHost.append(el('div', { class: 'err-box', text: `读取配置失败：${err.message || err}` }));
     }
   }

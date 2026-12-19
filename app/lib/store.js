@@ -155,13 +155,29 @@ function historyFilePath(taskId) { return path.join(paths.HISTORY_DIR, `${taskId
 // 敏感参数键：绝不落盘、也绝不出现在对外快照里。
 const REDACTED_PARAM_KEYS = Object.freeze(['token', 'password', 'secret', 'payload', 'changes']);
 
-// 任务参数脱敏：敏感键替换为占位符，其余键原样保留。
-export function redactParams(params) {
+// 任务参数脱敏：敏感键（含嵌套对象 / 数组内）替换为占位符，其余键原样保留。
+export function redactParams(params, depth = 0) {
   if (!params || typeof params !== 'object') return params;
+  if (depth > 8) return '[已隐去]';
+  if (Array.isArray(params)) {
+    let changed = false;
+    const out = params.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const next = redactParams(item, depth + 1);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : params;
+  }
   let hit = false;
   const safe = { ...params };
-  for (const key of REDACTED_PARAM_KEYS) {
-    if (safe[key] !== undefined) { safe[key] = '[已隐去]'; hit = true; }
+  for (const key of Object.keys(safe)) {
+    if (REDACTED_PARAM_KEYS.includes(key)) { safe[key] = '[已隐去]'; hit = true; continue; }
+    const value = safe[key];
+    if (value && typeof value === 'object') {
+      const next = redactParams(value, depth + 1);
+      if (next !== value) { safe[key] = next; hit = true; }
+    }
   }
   return hit ? safe : params;
 }
