@@ -9,8 +9,6 @@ import * as store from './lib/store.js';
 import * as proxy from './lib/proxy.js';
 import * as runner from './lib/runner.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
-import { DAV_ERR, urlHasCredentials, validateDavUrl } from './lib/webdav.js';
-import { buildLocalBackup, stageLocalImport } from './lib/backup.js';
 import { parseReqUrl } from './lib/requrl.js';
 // 模块清单（web/ 下，前后端共用）：决定加载哪些模块、侧边栏有哪些入口。
 import { BACKEND_MODULES } from './web/modules.js';
@@ -19,8 +17,8 @@ import { BACKEND_MODULES } from './web/modules.js';
 function readVersion() {
   try {
     const obj = JSON.parse(fs.readFileSync(path.join(paths.APP_DIR, 'package.json'), 'utf8'));
-    return typeof obj.version === 'string' ? obj.version : '1.0.0';
-  } catch { return '1.0.0'; }
+    return typeof obj.version === 'string' ? obj.version : '1.1.0';
+  } catch { return '1.1.0'; }
 }
 const VERSION = readVersion();
 
@@ -69,17 +67,6 @@ function statusForCode(code) {
     case ERR.NET_UNREACHABLE: return 503;
     case ERR.CMD_FAILED: return 502;
     case ERR.FORBIDDEN: return 403;
-    // WebDAV 备份错误码（见 lib/webdav.js DAV_ERR）
-    case DAV_ERR.CONFIG: return 400;
-    case DAV_ERR.AUTH: return 401;
-    case DAV_ERR.FORBIDDEN: return 403;
-    case DAV_ERR.NOT_FOUND: return 404;
-    case DAV_ERR.UNSUPPORTED: return 405;
-    case DAV_ERR.CONFLICT: return 409;
-    case DAV_ERR.NO_SPACE: return 507;
-    case DAV_ERR.TLS: return 502;
-    case DAV_ERR.PARSE: return 502;
-    case DAV_ERR.NAME: return 422;
     case ERR.IO_ERROR: return 500;
     default: return 500;
   }
@@ -95,9 +82,8 @@ function sendError(res, err) { const obj = toErrObj(err); sendJson(res, statusFo
 
 // 请求体
 const MAX_BODY = 1_000_000;
-const MAX_IMPORT_BODY = 32 * 1024 * 1024;
 
-function readRawBody(req, maxBytes = MAX_BODY) {
+function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -105,26 +91,25 @@ function readRawBody(req, maxBytes = MAX_BODY) {
     req.on('data', (c) => {
       if (done) return;
       size += c.length;
-      if (size > maxBytes) {
+      if (size > MAX_BODY) {
         done = true;
-        reject(new AppError(ERR.PARSE_FAILED, `请求体过大（>${Math.round(maxBytes / 1024 / 1024)}MB）`));
+        reject(new AppError(ERR.PARSE_FAILED, '请求体过大（>1MB）'));
         req.destroy();
         return;
       }
       chunks.push(c);
     });
-    req.on('end', () => { if (!done) resolve(Buffer.concat(chunks).toString('utf8')); });
+    req.on('end', () => {
+      if (done) return;
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw.trim()) return resolve({});
+      try {
+        const obj = JSON.parse(raw);
+        resolve(obj && typeof obj === 'object' ? obj : {});
+      } catch { reject(new AppError(ERR.PARSE_FAILED, '请求体不是合法 JSON')); }
+    });
     req.on('error', (err) => { if (!done) { done = true; reject(err); } });
   });
-}
-
-async function readBody(req) {
-  const raw = await readRawBody(req);
-  if (!raw.trim()) return {};
-  try {
-    const obj = JSON.parse(raw);
-    return obj && typeof obj === 'object' ? obj : {};
-  } catch { throw new AppError(ERR.PARSE_FAILED, '请求体不是合法 JSON'); }
 }
 
 // 静态文件
@@ -264,11 +249,12 @@ const QUERY_ROUTES = Object.freeze([
   { path: '/api/rime/appearance', module: 'rime', query: 'appearance' },
   { path: '/api/rime/grammar-upstream', module: 'rime', query: 'grammarUpstream' },
   { path: '/api/rime/grammar', module: 'rime', query: 'grammar' },
+  { path: '/api/rime/sync', module: 'rime', query: 'sync' },
+  { path: '/api/rime/pick-sync-dir', module: 'rime', query: 'pickSyncDir', guard: '选择同步目录' },
   {
     path: '/api/rime/phrases', module: 'rime', query: 'phrases',
     params: (url) => ({ mode: url.searchParams.get('mode') || '' }),
   },
-  { path: '/api/webdav/backups', module: 'backup', query: 'webdavList' },
   // 会真的去 GitHub 查一次 release（有可见的联网副作用）→ 必须由界面发起
   { path: '/api/rime/wanxiang', module: 'rime', query: 'wanxiang', guard: '查询万象拼音版本' },
   { path: '/api/rime/rice', module: 'rime', query: 'rice', guard: '查询雾凇拼音版本' },
@@ -359,51 +345,6 @@ async function handleApi(req, res, url) {
       currentOrientation: r.currentOrientation || null,
       skinSource,
     });
-    return;
-  }
-  // 备份中心 · 本地导出 / 导入暂存
-  if (method === 'GET' && pathname === '/api/backup/export') {
-    requireUiTriggered(req, '导出本地备份');
-    const { name, text } = buildLocalBackup();
-    res.writeHead(200, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': `attachment; filename="${name}"`,
-      'Cache-Control': 'no-store',
-      'Content-Length': Buffer.byteLength(text),
-    });
-    res.end(text);
-    return;
-  }
-  if (method === 'POST' && pathname === '/api/backup/upload') {
-    const raw = await readRawBody(req, MAX_IMPORT_BODY);
-    ok(res, stageLocalImport(raw));
-    return;
-  }
-
-  // WebDAV 备份（配置 / 列表走同步接口；上传 / 恢复 / 删除走任务流 POST /api/tasks）
-  if (method === 'GET' && pathname === '/api/webdav/config') {
-    const c = store.publicWebdav();
-    ok(res, { ...c, configured: !!c.url });
-    return;
-  }
-  if (method === 'PUT' && pathname === '/api/webdav/config') {
-    const body = await readBody(req);
-    // URL 里内嵌的 userinfo 不参与认证，却会被写进日志 / 回显前端 → 直接拒绝
-    if (urlHasCredentials(body.url)) {
-      throw new AppError(ERR.PARSE_FAILED, 'WebDAV 地址里不要写账号密码',
-        '请把用户名 / 密码填到下面的对应输入框（URL 里的 userinfo 不参与认证）');
-    }
-    //   坏地址一旦落盘，要等到用户点「上传备份」时才报错，而且症状（打错资源）很难联想回 URL。
-    if (body.url) validateDavUrl(body.url);
-    // password 缺省（未传）→ 保持原密码；显式传 '' → 清空（见 store.writeWebdav）
-    store.writeWebdav({
-      url: body.url,
-      username: body.username,
-      password: body.password,
-      allowInsecureTLS: body.allowInsecureTLS,
-    });
-    const c = store.publicWebdav();
-    ok(res, { ...c, configured: !!c.url });
     return;
   }
 
@@ -790,7 +731,7 @@ async function main() {
     writeRuntime(currentPort);
     log(`已在 http://${paths.LOOPBACK}:${currentPort} 启动（pid ${process.pid}）`
       + (currentPort !== paths.DEFAULT_PORT ? `  ⚠ ${paths.DEFAULT_PORT} 被占用，已顺延` : ''));
-    // 出网通道只影响 curl / git 子进程（WebDAV 走 node:https，不读环境变量）
+    // 出网通道只影响 curl / git 子进程
     log(`出网通道：${proxy.describe()}`);
   });
 

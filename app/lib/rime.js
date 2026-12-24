@@ -1176,7 +1176,275 @@ function schemaToggleSteps(enable, schema, name, dist) {
   ];
 }
 
+// —— 多端同步（Rime 原生 sync） ——
+const INSTALLATION_FILE = () => rimePath('installation.yaml');
+
+/** 解析 installation.yaml 里的设备标识与 sync_dir（只读需要的两行，不动其他内容）。 */
+function parseInstallation(text) {
+  const s = String(text || '');
+  const idM = /^\s*installation_id:\s*["']?([^"'\s#]+)["']?/m.exec(s);
+  const dirM = /^\s*sync_dir:\s*(?:"([^"]*)"|'([^']*)'|([^#\n]*?))\s*(?:#.*)?$/m.exec(s);
+  return {
+    installationId: idM ? idM[1] : null,
+    syncDirRaw: dirM ? (dirM[1] ?? dirM[2] ?? dirM[3] ?? '').trim() : '',
+  };
+}
+
+/** sync_dir 解析：留空用默认 `<Rime>/sync`；支持 ~ 与相对 Rime 目录的路径。 */
+function resolveSyncDir(raw) {
+  const v = String(raw == null ? '' : raw).trim();
+  if (!v) return rimePath('sync');
+  let p = v;
+  if (p === '~') p = paths.HOME;
+  else if (p.startsWith('~/')) p = path.join(paths.HOME, p.slice(2));
+  return path.isAbsolute(p) ? path.normalize(p) : path.resolve(paths.RIME_DIR, p);
+}
+
+/** sync_dir 必须是本地文件夹路径：云盘 URL 不归 Rime 管。 */
+function assertLocalSyncDir(raw) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(String(raw || '').trim())) {
+    throw new AppError(ERR.PARSE_FAILED, '同步目录要填本地文件夹路径', '不支持直接填云端 URL；请填云盘客户端同步到本机的文件夹');
+  }
+}
+
+/** 写回 installation.yaml 的单个顶层字段；value 为空表示删除该行。 */
+function writeInstallationField(key, value) {
+  const file = INSTALLATION_FILE();
+  const text = readTextSafe(file);
+  if (text === null) throw new AppError(ERR.NOT_FOUND, '未找到 installation.yaml', '请先启动一次鼠须管并重新部署');
+  const line = value ? `${key}: ${JSON.stringify(value)}` : null;
+  const keyRe = new RegExp(`^\\s*${key}\\s*:`);
+  const out = [];
+  let replaced = false;
+  for (const l of text.split('\n')) {
+    if (keyRe.test(l)) {
+      if (line && !replaced) { out.push(line); replaced = true; }
+      continue;
+    }
+    out.push(l);
+  }
+  if (line && !replaced) {
+    if (out.length && out[out.length - 1] === '') out.splice(out.length - 1, 0, line);
+    else out.push(line);
+  }
+  writeTextSafe(file, out.join('\n'));
+}
+
+/** 设备标识只能作为同步目录名：字母/数字开头，允许 . _ -，最长 64。 */
+function normalizeInstallationId(raw) {
+  const id = String(raw == null ? '' : raw).trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) {
+    throw new AppError(ERR.PARSE_FAILED, '设备标识不合法', '只能使用字母、数字、点、下划线和短横线，且以字母或数字开头（最长 64 字符）');
+  }
+  return id;
+}
+
+async function querySync() {
+  const text = readTextSafe(INSTALLATION_FILE());
+  const info = parseInstallation(text || '');
+  const syncDir = resolveSyncDir(info.syncDirRaw);
+  return {
+    installationId: info.installationId,
+    configuredRaw: info.syncDirRaw,
+    syncDir,
+    defaultDir: rimePath('sync'),
+  };
+}
+
+/** 弹出 macOS 原生目录选择框（由界面触发），返回 POSIX 路径。 */
+async function pickSyncDir() {
+  const script = 'set chosen to choose folder with prompt "选择 Rime 多端同步目录"\nreturn POSIX path of chosen';
+  const res = await exec.run('osascript', ['-e', script], { timeoutMs: 300_000 });
+  if (res.code === 0) {
+    const p = String(res.stdout || '').trim().replace(/\/+$/, '') || '/';
+    return { canceled: false, path: p };
+  }
+  const err = String(res.stderr || '');
+  if (/User canceled|-128|用户已取消/i.test(err)) return { canceled: true, path: null };
+  throw new AppError(ERR.CMD_FAILED, '打开目录选择框失败', paths.tailLines(err, 3) || undefined);
+}
+
 const actions = {
+  /** 设置设备标识（installation_id），并把旧标识的快照目录迁移到新标识下。 */
+  set_installation_id: {
+    title: '设置同步设备标识',
+    destructive: false,
+    steps: (params) => {
+      const id = normalizeInstallationId(params.id);
+      return [{
+        id: 'write', title: '写入设备标识',
+        run: async (ctx) => {
+          const text = readTextSafe(INSTALLATION_FILE());
+          if (text === null) throw new AppError(ERR.NOT_FOUND, '未找到 installation.yaml', '请先启动一次鼠须管并重新部署');
+          const old = parseInstallation(text);
+          if (old.installationId === id) { ctx.log('info', `设备标识已是 ${id}`); return; }
+          writeInstallationField('installation_id', id);
+          ctx.log('ok', `设备标识已设为：${id}`);
+
+          const syncDir = resolveSyncDir(old.syncDirRaw);
+          const oldDir = old.installationId ? path.join(syncDir, old.installationId) : '';
+          const newDir = path.join(syncDir, id);
+          if (oldDir && paths.exists(oldDir)) {
+            if (!paths.exists(newDir)) {
+              try {
+                fs.renameSync(oldDir, newDir);
+                ctx.log('ok', `已把旧快照目录迁移为：${newDir}`);
+              } catch (err) {
+                ctx.log('warn', `旧快照目录迁移失败（可手动处理）：${err && err.message}`);
+              }
+            } else {
+              ctx.log('warn', `新标识的快照目录已存在，旧目录保留未动：${oldDir}`);
+            }
+          }
+        },
+      }];
+    },
+  },
+
+  /** 设置多端同步目录（写入 installation.yaml 的 sync_dir）。 */
+  set_sync_dir: {
+    title: '设置多端同步目录',
+    destructive: false,
+    steps: (params) => {
+      const raw = String(params.dir == null ? '' : params.dir).trim();
+      assertLocalSyncDir(raw);
+      const target = raw ? resolveSyncDir(raw) : '';
+      return [{
+        id: 'write', title: '写入同步目录配置',
+        run: async (ctx) => {
+          let resolvedTarget = '';
+          if (target) {
+            try {
+              fs.mkdirSync(target, { recursive: true });
+              if (!fs.statSync(target).isDirectory()) throw new Error('不是目录');
+              fs.accessSync(target, fs.constants.W_OK);
+              // 软链 / 相对路径统一落成真实物理路径，避免保存进 installation.yaml 的是别名
+              resolvedTarget = fs.realpathSync(target);
+            } catch (err) {
+              throw new AppError(ERR.IO_ERROR, '同步目录不可写', `${target}: ${err && err.message}`);
+            }
+          }
+          writeInstallationField('sync_dir', resolvedTarget);
+          ctx.log('ok', resolvedTarget ? `同步目录已设为：${resolvedTarget}` : '同步目录已清空（使用 Rime 默认目录）');
+        },
+      }];
+    },
+  },
+
+  /** 触发鼠须管同步用户数据，并等待快照写出。 */
+  sync_now: {
+    title: '同步 Rime 用户数据',
+    destructive: false,
+    steps: () => {
+      let syncDir = '';
+      let installationId = '';
+      let localUserdbCount = 0;
+      let baseline = new Map();
+      return [
+        {
+          id: 'prep', title: '检查同步目录',
+          run: async (ctx) => {
+            if (!squirrelInstalled()) {
+              throw new AppError(ERR.ENV_MISSING, '未安装鼠须管（Squirrel）', '多端同步依赖鼠须管内置同步');
+            }
+            const text = readTextSafe(INSTALLATION_FILE());
+            if (text === null) throw new AppError(ERR.NOT_FOUND, '未找到 installation.yaml', '请先启动一次鼠须管并重新部署');
+            const info = parseInstallation(text);
+            if (!info.installationId) {
+              throw new AppError(ERR.PARSE_FAILED, 'installation.yaml 缺少 installation_id', '请先启动一次鼠须管并重新部署');
+            }
+            installationId = info.installationId;
+            assertLocalSyncDir(info.syncDirRaw);
+            syncDir = resolveSyncDir(info.syncDirRaw);
+            try { fs.mkdirSync(syncDir, { recursive: true }); }
+            catch (err) { throw new AppError(ERR.IO_ERROR, '无法创建同步目录', `${syncDir}: ${err && err.message}`); }
+            try {
+              localUserdbCount = fs.readdirSync(paths.RIME_DIR)
+                .filter((f) => f.endsWith('.userdb') && fs.statSync(path.join(paths.RIME_DIR, f)).isDirectory()).length;
+            } catch { localUserdbCount = 0; }
+            // 记下触发前的文件签名：只有本次同步新写/改写的文件才算 fresh（防止连续点击误判）
+            baseline = new Map();
+            try {
+              const dir = path.join(syncDir, installationId);
+              for (const f of fs.readdirSync(dir)) {
+                try {
+                  const st = fs.statSync(path.join(dir, f));
+                  if (st.isFile()) baseline.set(f, `${st.mtimeMs}:${st.size}`);
+                } catch { /* 文件可能刚被删除 */ }
+              }
+            } catch { /* 首次同步还没有目录 */ }
+            ctx.log('info', `同步目录：${syncDir}`);
+            ctx.log('info', `设备标识：${installationId}`);
+          },
+        },
+        {
+          id: 'sync', title: '触发鼠须管同步',
+          run: async (ctx) => {
+            const res = await ctx.exec.run(paths.SQUIRREL_BIN, ['--sync'], { timeoutMs: 60_000 });
+            if (res.code !== 0) {
+              throw new AppError(ERR.CMD_FAILED, `同步命令返回码 ${res.code}`, paths.tailLines(res.stderr || res.stdout, 5) || undefined);
+            }
+            ctx.log('ok', '已触发鼠须管同步');
+          },
+        },
+        {
+          id: 'verify', title: '等待同步快照写出',
+          run: async (ctx) => {
+            const dir = path.join(syncDir, installationId);
+            const deadline = Date.now() + 20_000;
+            let files = [];
+            let fresh = false;
+            let sig = '';
+            let stableSince = 0;
+            while (Date.now() < deadline) {
+              if (ctx.signal && ctx.signal.aborted) throw new AppError(ERR.CANCELLED, '任务已取消');
+              let nextSig = '';
+              try {
+                files = fs.readdirSync(dir);
+                let maxMtime = 0;
+                let totalSize = 0;
+                fresh = false;
+                for (const f of files) {
+                  try {
+                    const st = fs.statSync(path.join(dir, f));
+                    if (!st.isFile()) continue;
+                    totalSize += st.size;
+                    if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
+                    if (baseline.get(f) !== `${st.mtimeMs}:${st.size}`) fresh = true;
+                  } catch { /* 文件可能正在写入 */ }
+                }
+                nextSig = `${files.length}:${maxMtime}:${totalSize}`;
+              } catch { files = []; fresh = false; nextSig = ''; }
+
+              if (fresh) {
+                if (nextSig !== sig) { sig = nextSig; stableSince = Date.now(); }
+                const userdbCount = files.filter((f) => f.endsWith('.userdb.txt')).length;
+                // 先等词库快照出现，再等文件列表稳定 800ms，避免配置写了一半就提前收工
+                if (userdbCount > 0 || localUserdbCount === 0) {
+                  if (Date.now() - stableSince >= 800) break;
+                }
+              } else {
+                sig = '';
+                stableSince = 0;
+              }
+              await new Promise((resolve) => { setTimeout(resolve, 250); });
+            }
+            if (!fresh) {
+              throw new AppError(ERR.CMD_FAILED, '未检测到同步产物', `请确认鼠须管正在运行且同步目录可写：${syncDir}`);
+            }
+            const userdbs = files.filter((f) => f.endsWith('.userdb.txt'));
+            if (localUserdbCount > 0 && userdbs.length === 0) {
+              throw new AppError(ERR.CMD_FAILED, '同步未写出词库快照', `本地有 ${localUserdbCount} 个用户词库，但同步目录里没有 *.userdb.txt`);
+            }
+            ctx.log('ok', `同步完成：${files.length} 个文件（${userdbs.length} 个词库快照）`);
+            if (userdbs.length) ctx.log('info', `词库快照：${userdbs.join('、')}`);
+            ctx.log('info', `快照目录：${dir}`);
+          },
+        },
+      ];
+    },
+  },
+
   /** 下载整包 → 铺进 Rime → 部署 */
   install_wanxiang: {
     title: '安装/更新万象拼音',
@@ -1794,5 +2062,7 @@ export default {
     rice: queryRice,
     grammar: queryGrammar,
     phrases: queryPhrases,
+    sync: querySync,
+    pickSyncDir,
   },
 };

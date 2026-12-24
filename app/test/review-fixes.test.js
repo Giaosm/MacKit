@@ -1,10 +1,10 @@
 /**
  * 审查修复回归单测：
  *   1. patchYaml（apply_appearance 依赖）不再因 trailingYamlComment / findPatchLine 缺失而抛错；
- *   2. 备份白名单包含双拼短语表 custom_phrase_double.txt；
- *   3. LibreTV 版本比较与降级保护；
- *   4. redactParams 递归脱敏嵌套敏感字段；
- *   5. 方案选单优先读 default.custom.yaml，避免编译产物滞后导致按钮不刷新。
+ *   2. LibreTV 版本比较与降级保护；
+ *   3. redactParams 递归脱敏嵌套敏感字段；
+ *   4. 方案选单优先读 default.custom.yaml，避免编译产物滞后导致按钮不刷新；
+ *   5. 上游 Last-Modified 与 release 资产页 sha256 摘要解析。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +13,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { patchYaml, lastHeaderDate, digestFromReleasePage } from '../lib/rime.js';
-import { isUserDataName } from '../lib/backup.js';
 import { cmpVersion } from '../lib/libretv.js';
 import { redactParams } from '../lib/store.js';
 
@@ -62,21 +61,6 @@ test('patchYaml：引号内的 # 不当注释', () => {
   const out = patchYaml(src, 'style/color_scheme', 'ink');
   assert.ok(out.includes('  style/color_scheme: ink'));
   assert.ok(!out.includes('#b'));
-});
-
-test('isUserDataName：覆盖双拼短语表与原有白名单', () => {
-  for (const name of [
-    'custom_phrase.txt',
-    'custom_phrase_double.txt',
-    'custom_phrase.dict.yaml',
-    'rime_ice.userdb',
-    'wanxiang.userdb',
-  ]) {
-    assert.equal(isUserDataName(name), true, name);
-  }
-  for (const name of ['custom_phrase_double.txt.bak', '../evil.userdb', 'notes.txt', 'default.yaml']) {
-    assert.equal(isUserDataName(name), false, name);
-  }
 });
 
 test('cmpVersion：按数值分段比较', () => {

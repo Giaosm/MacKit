@@ -61,7 +61,7 @@ function snapshotTask(task) {
   return {
     ...task,
     // 对外投影必须先脱敏：快照会经 emit / getTask / listTasks 直达 HTTP 响应，
-    // 否则内存里的 token / password / 备份信封会被原样回吐（磁盘侧已由 writeHistory 脱敏）。
+    // 否则内存里的 token / password 等敏感参数会被原样回吐（磁盘侧已由 writeHistory 脱敏）。
     params: store.redactParams(task.params),
     steps: task.steps.map((s) => ({ ...s, error: s.error ? { ...s.error } : null })),
     progress: { ...task.progress },

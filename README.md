@@ -1,10 +1,10 @@
 # MacKit
 
-macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成系统初始化、Rime 输入法管理、备份与恢复、应用解隔离和 LibreTV 运行。
+macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成系统初始化、Rime 输入法管理、应用解隔离和 LibreTV 运行。
 
 - **零依赖**：只用 Node 内置模块，不需要 `npm install`
 - **本机运行**：MacKit 自身只监听 `127.0.0.1`，界面不加载任何 CDN / 外链资源
-- **数据在本地**：运行数据集中在 `~/.mackit/`；WebDAV 备份只上传 Rime 用户数据
+- **数据在本地**：运行数据集中在 `~/.mackit/`；Rime 多端同步由用户自己的云盘客户端同步本地目录
 - **可自更新**：支持 `git pull --ff-only`，不覆盖、不 stash 本地未提交改动
 
 ## 功能
@@ -12,8 +12,7 @@ macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠�
 | 模块 | 干什么 | 前置 / 说明 |
 | --- | --- | --- |
 | **系统初始化** | 设置 Git 全局项（`user.name`、`user.email`、`safe.directory`、代理、`credential.helper`），把 GitHub Token 存进钥匙串 | 需要本机已装 `git`；Token 只写入 macOS 钥匙串 |
-| **Rime 输入法** | 安装 / 更新万象拼音（官方整包）与雾凇拼音（跟随 `main` 分支），两套可并存切换；管理语法模型、皮肤布局、自定义短语表 | 需要鼠须管（Squirrel）；会写入 `~/Library/Rime` |
-| **备份中心** | 把 Rime 用户数据（`*.userdb`、自定义短语表）备份到自己的 WebDAV，或导出为本地 JSON 文件并导入恢复 | WebDAV 需先配置；凭据保存在 `~/.mackit/webdav.json`（权限 600） |
+| **Rime 输入法** | 安装 / 更新万象拼音（官方整包）与雾凇拼音（跟随 `main` 分支），两套可并存切换；管理语法模型、皮肤布局、自定义短语表与多端同步（配置设备标识 / `sync_dir` + 立即同步） | 需要鼠须管（Squirrel）；会写入 `~/Library/Rime` |
 | **应用解隔离** | 扫描 `/Applications` 或手动粘贴路径，批量移除 `com.apple.quarantine` | 个别应用会弹系统管理员授权 |
 | **LibreTV** | 下载官方预构建包并以子进程常驻运行（不内置任何点播 / 直播源） | 需要联网下载；默认仅本机 `127.0.0.1:19080` |
 
@@ -24,7 +23,7 @@ MacKit 自身更新在**顶栏右侧的版本胶囊**上（`更新（N）` / `�
 - macOS 11 或更新
 - Node.js 20+（Homebrew 或官网安装包均可；不需要执行 `npm install`）
 - `git`（用于 MacKit 自更新；ZIP 下载的副本无法自动更新）
-- 可选：鼠须管 Squirrel（Rime 模块）、WebDAV 服务（备份中心云端备份，本地导出 / 导入不需要）
+- 可选：鼠须管 Squirrel（Rime 模块）
 
 ## 安装
 
@@ -96,8 +95,6 @@ git clone https://github.com/Giaosm/MacKit.git
 | `app-launch.log` | `.app` 启动记录，启动失败先看这里 |
 | `logs/`、`history/` | 任务日志与最近 10 条任务历史 |
 | `cache/` | 上游版本检查、雾凇安装基线等缓存 |
-| `webdav.json` | WebDAV 地址与凭据（权限 600） |
-| `backups/` | 本地导入前自动另存的当前用户数据 |
 | `libretv/` | LibreTV 程序目录、状态、日志与访问密码（权限 600） |
 
 ### 安装产物
@@ -106,7 +103,7 @@ git clone https://github.com/Giaosm/MacKit.git
 
 ### 模块会改动的外部位置
 
-- **Rime 输入法**：`~/Library/Rime/` 下的方案、补丁、自定义短语表与用户词库；并通过鼠须管重新部署。
+- **Rime 输入法**：`~/Library/Rime/` 下的方案、补丁、自定义短语表与用户词库；多端同步会修改 `installation.yaml` 并写入配置的 `sync_dir`；并通过鼠须管重新部署 / 同步。
 - **系统初始化**：`git config --global` 的上述白名单键；GitHub Token 写入 macOS 钥匙串（`github.com`）。
 - **应用解隔离**：所选应用 / 目录的 `com.apple.quarantine` 扩展属性。
 
@@ -114,7 +111,7 @@ git clone https://github.com/Giaosm/MacKit.git
 
 - MacKit 自身只监听 `127.0.0.1`；LibreTV 默认也只监听 `127.0.0.1`，手动开启「允许局域网访问」后会监听 `0.0.0.0`，此时同网段设备只靠访问密码保护，请勿在公共网络开启。
 - 界面零外部资源（无 CDN、无外链字体 / 图标），无遥测。
-- GitHub Token 只写入钥匙串，不落盘、不写日志；WebDAV 密码保存在 `~/.mackit/webdav.json`（权限 600），只通过请求头发送。
+- GitHub Token 只写入钥匙串，不落盘、不写日志。
 - 修改 `~/Library/Rime`、移除系统 App 隔离属性等操作可能触发系统管理员授权弹窗；密码由系统处理，不落盘、不写日志。
 - 删除用户数据、覆盖配置等危险操作会二次确认。
 
@@ -149,7 +146,7 @@ git clone https://github.com/Giaosm/MacKit.git
 这是为了复用已打开的 MacKit 标签页并刷新；点「不允许」只会回落到每次新开标签页，不影响使用。
 
 **代理怎么走？**  
-`git` / `curl` 子进程会自动跟随 macOS「系统代理」设置（Clash Verge Rev、Shadowrocket 等客户端的「系统代理」模式）；只开 TUN 时检测不到系统代理，不注入任何代理，流量由虚拟网卡接管。软件内没有代理开关。WebDAV 使用 Node 内置 `http` / `https`，不读取代理环境变量，实际路径由系统网络 / TUN 决定。
+`git` / `curl` 子进程会自动跟随 macOS「系统代理」设置（Clash Verge Rev、Shadowrocket 等客户端的「系统代理」模式）；只开 TUN 时检测不到系统代理，不注入任何代理，流量由虚拟网卡接管。软件内没有代理开关。
 
 ## 开源项目与致谢
 
@@ -158,7 +155,7 @@ MacKit 自己只负责本地界面、任务调度和配置编排，输入法、�
 | 项目 | 在 MacKit 中的用途 | 许可证 |
 | --- | --- | --- |
 | [Rime 输入法框架（librime）](https://github.com/rime/librime) | Rime 核心（随鼠须管分发） | BSD-3-Clause |
-| [鼠须管（Squirrel）](https://github.com/rime/squirrel) | macOS 上的 Rime 前端；MacKit 调用它重新部署 | GPL-3.0 |
+| [鼠须管（Squirrel）](https://github.com/rime/squirrel) | macOS 上的 Rime 前端；MacKit 调用它重新部署与同步 | GPL-3.0 |
 | [万象拼音（rime-wanxiang）](https://github.com/amzxyz/rime-wanxiang) | 万象拼音方案、词库与 lua 配置整包 | CC BY 4.0 |
 | [万象拼音数据（rime-wanxiang-data）](https://github.com/amzxyz/rime-wanxiang-data) | 万象语法模型 `wanxiang-lts-zh-hans.gram` | CC BY 4.0 |
 | [雾凇拼音（rime-ice）](https://github.com/iDvel/rime-ice) | 雾凇拼音方案、词库与配置 | GPL-3.0 |

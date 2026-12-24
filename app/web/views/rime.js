@@ -65,6 +65,7 @@ export default {
       grammar: null,
       grammarModel: GRAMMAR_MODELS[0].id,
       grammarScheme: '',
+      sync: null,
       // 自定义短语：phrases=服务端读到的表（null=还没读），phraseMode=当前编辑哪一张，
       // phraseDraft=表格里的草稿（输入时不重渲染，避免失焦）
       phrases: null,
@@ -91,11 +92,12 @@ export default {
       body.replaceChildren();
       body.append(el('div', { class: 'view-loading', text: '正在读取 Rime 状态…' }));
       try {
-        const [status, skins, appearance, grammar] = await Promise.all([
+        const [status, skins, appearance, grammar, sync] = await Promise.all([
           api('GET', '/api/rime/status'), api('GET', '/api/rime/skins'),
           api('GET', '/api/rime/appearance'), api('GET', '/api/rime/grammar'),
+          api('GET', '/api/rime/sync'),
         ]);
-        S.status = status; S.skins = skins; S.appearance = appearance; S.grammar = grammar;
+        S.status = status; S.skins = skins; S.appearance = appearance; S.grammar = grammar; S.sync = sync;
         // appliedXxx = 配置里**正在生效**的值（决定「当前使用」徽章）；
         if (status.currentSkin) S.appliedSkin = status.currentSkin;
         if (status.currentLayout) {
@@ -130,7 +132,84 @@ export default {
         ]),
       );
       body.replaceChildren();
-      body.append(statusCard(), schemesCard(), phraseCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), schemesCard(), phraseCard(), syncCard(), skinGrid(), appearanceCard());
+    }
+
+    function syncCard() {
+      const sy = S.sync || {};
+      const idInput = el('input', {
+        type: 'text',
+        value: sy.installationId || '',
+        placeholder: 'rime-mac',
+        maxlength: 64,
+        style: 'flex:1 1 90px; min-width:80px; max-width:160px',
+      });
+      const dirInput = el('input', {
+        type: 'text',
+        value: sy.configuredRaw || '',
+        placeholder: sy.defaultDir || '~/Library/Rime/sync',
+        disabled: true,
+        title: sy.syncDir || '',
+        style: 'flex:2 1 140px; min-width:120px; max-width:320px; color:var(--fg); cursor:default',
+      });
+      const saveIdBtn = ui.button({ label: '保存标识', onClick: () => runSyncAction('set_installation_id', { id: idInput.value }, saveIdBtn, '⏳ 保存中…', '设备标识已保存') });
+      const pickBtn = ui.button({ label: '选择目录', onClick: () => pickSyncDir(pickBtn, dirInput) });
+      const syncBtn = ui.button({ label: '⟳ 立即同步', kind: 'primary', onClick: () => runSyncAction('sync_now', {}, syncBtn, '⏳ 同步中…', '同步完成') });
+      return ui.card('多端同步', el('div', {}, [
+        el('div', { class: 'muted', text: '使用 Rime 原生同步：写入本机快照并合并其他设备的快照；其他平台在各自 Rime 里指向同一个共享目录即可。' }),
+        el('div', { style: 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:var(--space-3)' }, [
+          el('span', { style: 'flex:none; font-weight:600', text: '标识' }),
+          idInput,
+          saveIdBtn,
+          el('span', { style: 'flex:none; font-weight:600; margin-left:var(--space-1)', text: '目录' }),
+          dirInput,
+          pickBtn,
+          syncBtn,
+        ]),
+        el('div', {
+          class: 'muted', style: 'margin-top:var(--space-2); font-size:12px',
+          text: '标识各端唯一（如 rime-mac / rime-win）；目录点「选择目录」挑云盘客户端同步到本机的文件夹，推荐坚果云；未设置时使用 Rime 默认目录。',
+        }),
+      ]));
+    }
+
+    async function pickSyncDir(btn, dirInput) {
+      await withBusyButton(btn, '⏳ 选择中…', async () => {
+        let r;
+        try { r = await ctx.api('GET', '/api/rime/pick-sync-dir'); }
+        catch (err) { ui.toast('err', err.message || '选择目录失败'); return; }
+        if (!r || r.canceled || !r.path) return;
+        dirInput.value = r.path;
+        ui.setButton(btn, { label: '⏳ 保存中…', disabled: true });
+        try {
+          const t = await ctx.runTask('rime', 'set_sync_dir', { dir: r.path });
+          if (t === null) return;
+          toastTaskResult(t, '同步目录已保存');
+        } catch { /* runTask 内部已 toast */ }
+      });
+    }
+
+    async function withBusyButton(btn, busyLabel, fn) {
+      if (!btn || btn.disabled) return;
+      const idle = btn.textContent;
+      ui.setButton(btn, { label: busyLabel, disabled: true });
+      try { await fn(); } finally { ui.setButton(btn, { label: idle, disabled: false }); }
+    }
+
+    function toastTaskResult(t, okMsg) {
+      if (t.status === 'ok') ui.toast('ok', okMsg);
+      else if (t.status === 'cancelled') ui.toast('warn', '任务已取消');
+      else ui.toast('err', '任务失败，请查看日志');
+    }
+
+    async function runSyncAction(action, params, btn, busyLabel, okMsg) {
+      await withBusyButton(btn, busyLabel, async () => {
+        try {
+          const t = await ctx.runTask('rime', action, params);
+          if (t === null) return;
+          toastTaskResult(t, okMsg);
+        } catch { /* runTask 内部已 toast */ }
+      });
     }
 
     function statusCard() {

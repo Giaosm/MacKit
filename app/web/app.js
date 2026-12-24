@@ -11,7 +11,6 @@ const TOAST_MS = 4200;
 
 /** 内联 SVG 图标（零外链）。 */
 const ICON = {
-  backups: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
   gear: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15H2.8a2 2 0 1 1 0-4H3a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.1V4a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20.9 11h.1a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4.9z"/></svg>',
   ime: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h1M11 9h1M15 9h2"/><path d="M7 13h10"/></svg>',
   lock: '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
@@ -126,34 +125,6 @@ async function api(method, path, body) {
   const init = { method, headers: {} };
   if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
   return requestJson(path, init);
-}
-
-/** 发送原始文本请求体（用于本地备份导入，避免 JSON 再包一层字符串）。 */
-function apiRaw(method, path, text) {
-  return requestJson(path, { method, headers: { 'Content-Type': 'application/json' }, body: text });
-}
-
-/** 从后端下载文件（带 Content-Disposition 文件名）并触发浏览器保存。 */
-async function downloadFile(path, fallbackName = 'download.json') {
-  let res;
-  try { res = await fetch(path); }
-  catch (err) { throw netError(err); }
-  if (!res.ok) {
-    let json = null;
-    try { json = await res.json(); } catch { /* ignore */ }
-    throw (json && json.error) || { code: 'CMD_FAILED', message: `下载失败（HTTP ${res.status}）` };
-  }
-  const blob = await res.blob();
-  const cd = res.headers.get('Content-Disposition') || '';
-  const m = /filename="?([^";]+)"?/i.exec(cd);
-  const name = (m && m[1]) || fallbackName;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // 共享组件
@@ -772,7 +743,7 @@ async function route() {
 // ctx（视图上下文）
 function makeCtx(subs) {
   return {
-    api, apiRaw, downloadFile, el, state, navigate: (h) => { location.hash = h; },
+    api, el, state, navigate: (h) => { location.hash = h; },
     runTask,
     // 解绑器被主动调用时同步从视图级 subs 移出：视图/面板自己解绑后条目若仍留在
     // subs，会无界增长且闭包一直持有已卸载的 DOM。

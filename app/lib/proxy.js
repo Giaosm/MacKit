@@ -5,7 +5,7 @@
 //   - 只开 TUN 时系统代理是关的 → 探测为空 → 不注入，流量交给虚拟网卡。
 // 软件内不提供任何手动开关：走代理还是走 TUN，完全由系统设置决定。
 //
-// 注意：node 的 fetch / node:https（WebDAV）不读这些环境变量，只有 curl 和 git 子进程会走。
+// 注意：node 的 fetch 不读这些环境变量，只有 curl 和 git 子进程会走。
 
 import { spawnSync } from 'node:child_process';
 import * as paths from './paths.js';
