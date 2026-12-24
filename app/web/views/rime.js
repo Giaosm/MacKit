@@ -1,10 +1,8 @@
 // MacKit · Rime 输入法（视图）
 
-const SOURCE_LABEL = { squirrel: 'squirrel.yaml', build: 'build/squirrel.yaml', degraded: '降级（仅名称）' };
-/** 鼠须管缺失的完整指引：只在顶部状态卡说一次，操作卡片只指回上方便可，别同页念两遍 */
-const SQUIRREL_SETUP_HINT = '未安装鼠须管（Squirrel）：万象拼音需要它来加载。brew install --cask squirrel-app，'
-  + '或从 rime.im/download 下载。首次安装后必须注销或重启一次，才会出现在输入法列表里；'
-  + '之后到「系统设置 → 键盘 → 输入法」添加「鼠须管」。';
+/** 鼠须管缺失时的简短指引（状态卡显示一次） */
+const SQUIRREL_SETUP_HINT = '未安装鼠须管（Squirrel）：brew install --cask squirrel-app，'
+  + '装完注销或重启一次，再到「系统设置 → 键盘 → 输入法」添加「鼠须管」。';
 
 /** 缩略图共用底：棋盘格表示「候选窗浮在桌面之上」，半透明皮肤（alpha<1）能看出叠色 */
 const PREVIEW_BG = 'border-radius:6px; padding:5px; background:repeating-conic-gradient(#ececec 0% 25%, #fafafa 0% 50%) 0 0 / 10px 10px';
@@ -17,6 +15,30 @@ let wanxiangCache = { at: 0, value: null };
 let riceCache = { at: 0, value: null };
 const UPSTREAM_TTL_MS = 5 * 60_000;
 const cacheFresh = (c) => !!(c.value && Date.now() - c.at < UPSTREAM_TTL_MS);
+
+/** 语法模型可选项（目前只有万象 LTS；以后新增模型需同步补后端 install_grammar / grammar-upstream 支持）。 */
+const GRAMMAR_MODELS = [
+  { id: 'wanxiang-lts-zh-hans.gram', label: '万象语法模型（LTS）' },
+];
+
+/** 万象主方案 id（其余 wanxiang_* 为依赖方案）。 */
+const WANXIANG_SCHEMA_IDS = new Set(['wanxiang', 'wanxiang_pro', 'wanxiang_lite', 'wanxiang_pure']);
+
+/** 万象 / 雾凇方案行共用状态推导的差异配置。 */
+const SCHEME_CFG = {
+  wanxiang: {
+    list: 'wanxiangEditions', stateKey: 'wanxiangEdition', defaultId: 'base', infoKey: 'wanxiang',
+    fallbackEnabled: (st, info) => !!(st.wanxiangSchema || (info && info.installed)),
+    fallbackReady: (st, info) => !!(st.wanxiangSchema || (info && info.installed)),
+    isUpdate: (info) => info.upToDate === false,
+  },
+  rice: {
+    list: 'riceSchemes', stateKey: 'riceScheme', defaultId: 'rime_ice', infoKey: 'rice',
+    fallbackEnabled: (st, info) => !!(st.riceSchema || (info && info.installed)),
+    fallbackReady: (st, info) => !!(info && info.installed),
+    isUpdate: (info) => info.upToDate !== true,
+  },
+};
 
 /** 日期 → `2026/11/25`（词库与模型两处结论行共用，原先各写了一份）。 */
 const fmtDay = (ms) => (ms
@@ -41,6 +63,8 @@ export default {
       checkingRice: false,
       riceScheme: 'rime_ice',
       grammar: null,
+      grammarModel: GRAMMAR_MODELS[0].id,
+      grammarScheme: '',
       // 自定义短语：phrases=服务端读到的表（null=还没读），phraseMode=当前编辑哪一张，
       // phraseDraft=表格里的草稿（输入时不重渲染，避免失焦）
       phrases: null,
@@ -95,8 +119,6 @@ export default {
         if (queuedLoad) { queuedLoad = false; load(); }
       }
     }
-    const gated = () => !!(S.status && S.status.mainSchemaExists === false);     // 主方案缺失 → 置灰
-
     // 渲染
     function render() {
       head.replaceChildren();
@@ -108,39 +130,42 @@ export default {
         ]),
       );
       body.replaceChildren();
-      body.append(statusCard(), distsCard(), grammarCard(), phraseCard(), skinGrid(), appearanceCard());
+      body.append(statusCard(), schemesCard(), phraseCard(), skinGrid(), appearanceCard());
     }
 
     function statusCard() {
       const s = S.status || {};
-      const lights = [
-        ['Rime 目录', !!s.dirExists, s.rimeDir || '~/Library/Rime'],
-        ['主方案', !!s.mainSchemaExists,
-          s.wanxiangSchema ? `${s.wanxiangSchema}（万象）` : (s.riceSchema ? `${s.riceSchema}（雾凇）` : '未安装')],
-        ['Squirrel', !!(s.squirrelDeployable && s.squirrelLua !== false),
-          !s.squirrelDeployable ? '未安装' : (s.squirrelVersion ? `v${s.squirrelVersion}` : '版本未知') + (s.squirrelLua === false ? ' · 不带 lua' : '')],
-      ];
-      // 三件套（目录 / 主方案 / Squirrel）：一格里「灯 + 名称 + 路径」，
-      // 不再用 row--between 把名称和路径拉到卡片两端
-      const lightCells = lights.map(([k, ok, extra]) => el('div', {}, [
-        el('div', { class: 'stat__k', style: 'display:flex; align-items:center; gap:6px' }, [ui.statusLight(ok ? 'ok' : 'warn'), k]),
-        el('div', { class: 'stat__v mono', style: 'font-size:12px; font-weight:400; color:var(--fg-muted)', text: extra }),
-      ]));
-      const src = s.skinSource ? ui.badge('皮肤来源 ' + (SOURCE_LABEL[s.skinSource] || s.skinSource), 'muted') : null;
-      const allOk = s.dirExists && s.mainSchemaExists;
       const curSchema = (S.appearance && S.appearance.currentSchema) || null;
+      const riceSchemes = (S.appearance && S.appearance.riceSchemes) || [];
+      const schemaLabel = (id) => {
+        if (!id) return '未安装';
+        const rice = riceSchemes.find((e) => e.id === id);
+        if (rice) return rice.label;
+        if (WANXIANG_SCHEMA_IDS.has(id)) return `${id}（万象）`;
+        return id;
+      };
+      const squirrelOk = !!(s.squirrelDeployable && s.squirrelLua !== false);
+      const allOk = !!(s.dirExists && s.mainSchemaExists && squirrelOk);
+      const squirrelValue = !s.squirrelDeployable
+        ? '未安装'
+        : (s.squirrelVersion ? `v${s.squirrelVersion}` : '版本未知') + (s.squirrelLua === false ? ' · 不带 lua' : '');
+      const schemaValue = schemaLabel(curSchema || s.riceSchema || s.wanxiangSchema);
+      const cells = [
+        ['Rime 目录', !!s.dirExists, s.rimeDir || '~/Library/Rime', true],
+        ['Squirrel', squirrelOk, squirrelValue, true],
+        ['当前方案', !!(curSchema || s.mainSchemaExists), schemaValue, false],
+      ].map(([label, ok, value, mono]) => el('div', {}, [
+        el('div', { class: 'stat__k', style: 'display:flex; align-items:center; gap:6px' }, [ui.statusLight(ok ? 'ok' : 'warn'), label]),
+        el('div', { class: `stat__v${mono ? ' mono' : ''}`, style: 'font-size:12px; font-weight:400; color:var(--fg-muted)', text: value }),
+      ]));
       return ui.card('状态', el('div', {}, [
-        el('div', { class: 'stat-grid', style: '--stat-min:200px' }, lightCells),
-        el('div', { class: 'stat-grid', style: '--stat-min:160px; margin-top:var(--space-3)' }, [
-          ui.stat('当前方案', curSchema || '—'),
-          ui.stat('当前皮肤', s.currentSkin || '—'),
-          ui.stat('当前布局', s.currentLayout ? `${s.currentLayout} / ${s.currentOrientation || '—'}` : '—'),
-        ]),
+        el('div', { class: 'stat-grid', style: '--stat-min:200px' }, cells),
         el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '输入法里按 F4 或 Ctrl+~ 切换方案。' }),
-        gated() ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '未检测到任何拼音方案（万象 / 雾凇），请先在下面挑一套安装。' }) : null,
-        !s.squirrelDeployable ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: SQUIRREL_SETUP_HINT }) : null,
-        s.squirrelDeployable && s.squirrelLua === false ? el('div', { class: 'warn-box', style: 'margin-top:8px', text: '当前鼠须管不带 lua 扩展，万象 / 雾凇的 lua 处理器跑不起来，请升级到较新版本。' }) : null,
-      ]), { light: allOk ? 'ok' : 'warn', extra: src });
+        !s.squirrelDeployable ? el('div', { class: 'warn-box', style: 'margin-top:var(--space-3)', text: SQUIRREL_SETUP_HINT }) : null,
+        s.squirrelDeployable && s.squirrelLua === false
+          ? el('div', { class: 'warn-box', style: 'margin-top:var(--space-3)', text: '当前鼠须管不带 lua 扩展，请升级到较新版本。' })
+          : null,
+      ]), { light: allOk ? 'ok' : 'warn' });
     }
 
     // 检查万象模型是否有新版本（对比本地 .gram 与上游 LTS 资产）。
@@ -169,53 +194,87 @@ export default {
       render();
     }
 
-    function grammarUpstreamLine() {
+    function grammarStatusLine(model) {
       const g = S.grammarUpstream;
-      if (!g) return el('div', { class: 'muted', style: 'margin-top:4px', text: '⟳ 检查中…' });
+      const installed = model ? `已装 · ${ctx.fmtSize(model.size)}` : '未装';
+      if (!g) return el('div', { class: 'muted', style: 'font-size:12px', text: `${installed} · ⟳ 检查中…` });
       if (g.remoteError) {
-        return el('div', { class: 'warn-box', style: 'margin-top:4px', text: `检查失败：${g.remoteError} · 点「检查模型更新」重试` });
+        return el('div', { class: 'warn-box', text: `检查失败：${g.remoteError} · 点「检查」重试` });
       }
-      if (!g.installed) return el('div', { class: 'muted', style: 'margin-top:4px', text: '未安装 · 点上方安装' });
+      if (!g.installed) return el('div', { class: 'muted', text: '未安装 · 点上方安装' });
       const upDay = g.remoteUpdatedAt ? fmtDay(Date.parse(g.remoteUpdatedAt)) : '未知';
       if (g.upToDate === false) {
         return el('div', {
-          class: 'warn-box', style: 'margin-top:4px',
+          class: 'warn-box',
           text: `⬆ 有新版本：上游 ${upDay}（${ctx.fmtSize(g.remoteSize)}）· 本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）· 点更新覆盖`,
         });
       }
       if (g.upToDate === true) {
-        return el('div', { class: 'muted', style: 'margin-top:4px', text: `✓ 最新 · ${ctx.fmtSize(g.localSize)} · 本地 ${fmtDay(g.localMtime)} / 上游 ${upDay}` });
+        return el('div', { class: 'muted', text: `✓ 最新 · ${ctx.fmtSize(g.localSize)} · 本地 ${fmtDay(g.localMtime)} / 上游 ${upDay}` });
       }
-      return el('div', { class: 'muted', style: 'margin-top:4px', text: `本地 ${fmtDay(g.localMtime)} · ${ctx.fmtSize(g.localSize)} · 上游大小未知` });
+      return el('div', { class: 'muted', text: `本地 ${fmtDay(g.localMtime)} · ${ctx.fmtSize(g.localSize)} · 上游大小未知` });
     }
 
-    function distsCard() {
-      const st = S.status || {};
-      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
-      return ui.card('拼音方案', el('div', {}, [
-        !envOk ? el('div', {
-          class: 'warn-box', style: 'margin-bottom:10px',
-          text: st.squirrelDeployable
-            ? '按钮已锁：当前鼠须管缺 lua 扩展，升级后可用（见上方状态卡）。'
-            : '按钮已锁：装好鼠须管（含添加输入法）后才能安装，步骤见上方状态卡。',
-        }) : null,
-        wanxiangRow(),
-        el('div', { style: 'height:1px; background:var(--border); margin:10px 0' }),
-        riceRow(),
-        el('div', { class: 'muted', style: 'margin-top:10px', text: '下载后解压进 ~/Library/Rime 并自动部署，压缩包不留。万象走官方整包，雾凇直接跟 main 分支；两套共用目录、可并存，装谁谁置顶，另一套仍在选单里可 F4 切换，想换回默认点「启用」即可。*.custom.yaml 与 *.userdb 不覆盖。' }),
+    function schemesCard() {
+      return ui.card('拼音方案与语法模型', el('div', { class: 'split-cols' }, [
+        el('div', {}, [
+          el('div', { class: 'card__title', style: 'font-size:13px; margin-bottom:var(--space-2)', text: '拼音方案' }),
+          wanxiangRow(),
+          el('div', { style: 'height:1px; background:var(--border); margin:10px 0' }),
+          riceRow(),
+        ]),
+        el('div', { class: 'split-cols__line' }),
+        grammarColumn(),
       ]));
     }
 
-    function distRow(label, sel, installBtn, checkBtn, upstreamLine) {
-      return el('div', {
-        style: 'display:flex; align-items:center; gap:8px; flex-wrap:wrap',
-      }, [
-        el('span', { style: 'width:32px; flex:none; font-weight:600', text: label }),
-        sel,
-        installBtn,
-        checkBtn,
-        el('div', { style: 'flex:1; min-width:220px' }, [upstreamLine]),
+    /** 统一行块：左侧标签 + 右侧控件，状态信息放下方（方案行 / 模型行 / 语法启停共用）。 */
+    function rowBlock(label, controls, statusLine) {
+      const kids = Array.isArray(controls) ? controls : [controls];
+      return el('div', {}, [
+        el('div', { style: 'display:flex; align-items:center; gap:8px; flex-wrap:wrap' }, [
+          el('span', { style: 'width:32px; flex:none; font-weight:600', text: label }),
+          ...kids,
+        ]),
+        el('div', { style: 'margin-top:6px' }, [statusLine]),
       ]);
+    }
+
+    function buttonGroup(...btns) {
+      return el('span', { style: 'display:inline-flex; gap:8px; flex:none' }, btns);
+    }
+
+    /** 方案 / 模型共用的下拉框。 */
+    function distSelect(items, selectedId, onChange) {
+      return el('select', {
+        style: 'flex:1 1 170px; min-width:150px; max-width:280px',
+        on: { change: (e) => onChange(e.target.value) },
+      }, items.map((e) => el('option', { value: e.id, text: e.label || e.name || e.id, selected: e.id === selectedId })));
+    }
+
+    /** 方案 / 模型共用的「检查」按钮。 */
+    function checkButton(checking, onClick, title) {
+      return ui.button({
+        label: checking ? '⏳ 检测中…' : '⟳ 检查',
+        title: title || '',
+        disabled: checking,
+        onClick,
+      });
+    }
+
+    function distRow(label, sel, installBtn, checkBtn, upstreamLine) {
+      return rowBlock(label, [sel, buttonGroup(installBtn, checkBtn)], upstreamLine);
+    }
+
+    function schemeInstallButton(kind, id, enabled, ready, upd, envOk, upstream) {
+      const action = distAction(kind, id, enabled, ready, upd);
+      return ui.button({
+        label: action.text,
+        kind: action.primary ? 'primary' : '',
+        disabled: !envOk,
+        title: !envOk ? '需先安装鼠须管（含 lua 扩展）' : distButtonTitle(kind, enabled, ready, upstream),
+        onClick: action.run,
+      });
     }
 
     function distButtonTitle(kind, enabled, ready, upstream) {
@@ -257,81 +316,42 @@ export default {
       try { await ctx.runTask('rime', cfg.action, { [cfg.param]: id }); } catch { /* runTask 内部已 toast */ }
     }
 
-    function wanxiangRow() {
+    function schemeState(kind) {
+      const cfg = SCHEME_CFG[kind];
       const st = S.status || {};
-      const editions = (S.appearance && S.appearance.wanxiangEditions) || [];
-      const w = S.wanxiang;
-      const editionId = editions.some((e) => e.id === S.wanxiangEdition) ? S.wanxiangEdition : 'base';
-      const chosenEdition = editions.find((e) => e.id === editionId);
+      const items = (S.appearance && S.appearance[cfg.list]) || [];
+      const info = S[cfg.infoKey];
+      const id = items.some((e) => e.id === S[cfg.stateKey]) ? S[cfg.stateKey] : cfg.defaultId;
+      const chosen = items.find((e) => e.id === id);
       // 按「下拉框选中的这一套」判断：enabled=已在选单，ready=本地有主方案文件
-      const enabled = chosenEdition
-        ? !!chosenEdition.installed
-        : !!(st.wanxiangSchema || (w && w.installed));
-      const ready = chosenEdition
-        ? !!chosenEdition.ready
-        : !!(st.wanxiangSchema || (w && w.installed));
-      const upd = enabled && !!(w && !w.remoteError && w.upToDate === false);
+      const enabled = chosen ? !!chosen.installed : cfg.fallbackEnabled(st, info);
+      const ready = chosen ? !!chosen.ready : cfg.fallbackReady(st, info);
+      const upd = enabled && !!(info && !info.remoteError && cfg.isUpdate(info));
       const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
+      return { items, id, enabled, ready, upd, envOk };
+    }
 
-      const sel = el('select', {
-        style: 'max-width:300px',
-        on: { change: (e) => { S.wanxiangEdition = e.target.value; render(); } },
-      }, editions.map((e) => el('option', { value: e.id, text: e.label, selected: editionId === e.id })));
-      const action = distAction('wanxiang', editionId, enabled, ready, upd);
+    function wanxiangRow() {
+      const { items: editions, id: editionId, enabled, ready, upd, envOk } = schemeState('wanxiang');
+      const w = S.wanxiang;
+      const sel = distSelect(editions, editionId, (v) => { S.wanxiangEdition = v; render(); });
       const upstream = upd ? `上游有新版本${w.latest ? `（${w.latest.tag}）` : ''}，点击下载并置顶` : '';
-      const installBtn = ui.button({
-        label: action.text,
-        kind: action.primary ? 'primary' : '',
-        disabled: !envOk,
-        title: distButtonTitle('wanxiang', enabled, ready, upstream),
-        onClick: action.run,
-      });
-      const checkBtn = ui.button({
-        label: S.checkingWanxiang ? '⏳ 检测中…' : '⟳ 检查',
-        disabled: S.checkingWanxiang,
-        onClick: () => checkWanxiang(true),
-      });
+      const installBtn = schemeInstallButton('wanxiang', editionId, enabled, ready, upd, envOk, upstream);
+      const checkBtn = checkButton(S.checkingWanxiang, () => checkWanxiang(true));
       return distRow('万象', sel, installBtn, checkBtn, wanxiangUpstreamLine());
     }
 
     function riceRow() {
-      const st = S.status || {};
-      const schemes = (S.appearance && S.appearance.riceSchemes) || [];
+      const { items: schemes, id: schemeId, enabled, ready, upd, envOk } = schemeState('rice');
       const r = S.rice;
-      const schemeId = schemes.some((e) => e.id === S.riceScheme) ? S.riceScheme : 'rime_ice';
-      const chosenScheme = schemes.find((e) => e.id === schemeId);
-      // 雾凇首次安装已把 8 套方案文件铺好：installed=已在选单，ready=本地文件齐全
-      const enabled = chosenScheme
-        ? !!chosenScheme.installed
-        : !!(st.riceSchema || (r && r.installed));
-      const ready = chosenScheme
-        ? !!chosenScheme.ready
-        : !!(r && r.installed);
-      const upd = enabled && !!(r && !r.remoteError && r.upToDate !== true);
-      const envOk = !!(st.squirrelDeployable && st.squirrelLua !== false);
-
-      const sel = el('select', {
-        style: 'max-width:300px',
-        on: { change: (e) => { S.riceScheme = e.target.value; render(); } },
-      }, schemes.map((e) => el('option', { value: e.id, text: e.label, selected: schemeId === e.id })));
-      const action = distAction('rice', schemeId, enabled, ready, upd);
+      const sel = distSelect(schemes, schemeId, (v) => { S.riceScheme = v; render(); });
       const upstream = upd
         ? (r.upToDate === null
           ? `没有安装基线，点击重新拉取并建立（上游 ${r.latest ? r.latest.short : 'main'}）`
           : `上游有新提交${r.latest ? `（${r.latest.short}）` : ''}，点击拉取并置顶`)
         : '';
-      const installBtn = ui.button({
-        label: action.text,
-        kind: action.primary ? 'primary' : '',
-        disabled: !envOk,
-        title: distButtonTitle('rice', enabled, ready, upstream),
-        onClick: action.run,
-      });
-      const checkBtn = ui.button({
-        label: S.checkingRice ? '⏳ 检测中…' : '⟳ 检查',
-        disabled: S.checkingRice,
-        onClick: () => checkRice(true),
-      });
+      const installBtn = schemeInstallButton('rice', schemeId, enabled, ready, upd, envOk, upstream);
+      const checkBtn = checkButton(S.checkingRice, () => checkRice(true));
       return distRow('雾凇', sel, installBtn, checkBtn, riceUpstreamLine());
     }
 
@@ -463,70 +483,61 @@ export default {
       try { await ctx.runTask('rime', 'install_wanxiang', { edition: editionId }, { confirm: true }); } catch { /* runTask 内部已 toast */ }
     }
 
-    function grammarCard() {
+    function grammarColumn() {
       const models = (S.appearance && S.appearance.grammarModels) || [];
-      const wanxiang = models.find((m) => m.name === 'wanxiang-lts-zh-hans.gram');
+      const modelId = GRAMMAR_MODELS.some((m) => m.id === S.grammarModel) ? S.grammarModel : GRAMMAR_MODELS[0].id;
+      const modelDef = GRAMMAR_MODELS.find((m) => m.id === modelId) || GRAMMAR_MODELS[0];
+      const wanxiang = models.find((m) => m.name === modelDef.id);
       const mdlUpd = hasNew(S.grammarUpstream);
       const g = S.grammarUpstream;
+      const sel = distSelect(GRAMMAR_MODELS, modelId, (v) => { S.grammarModel = v; render(); });
       const modelBtn = ui.button({
-        label: !wanxiang ? '⬇ 安装万象模型' : (mdlUpd ? '⬆ 更新万象模型' : '更新万象模型'),
+        label: !wanxiang ? '⬇ 安装' : (mdlUpd ? '⬆ 更新' : '更新'),
         kind: (!wanxiang || mdlUpd) ? 'primary' : '',
         disabled: !!wanxiang && !mdlUpd,   // 已装且上游没新版 → 不让点
         title: !wanxiang
-          ? '下载万象 LTS 模型（约 400MB），万象拼音的整句语法依赖它'
+          ? `下载${modelDef.label}（约 400MB），万象拼音的整句语法依赖它`
           : mdlUpd
             ? `上游有新模型${g && g.remoteUpdatedAt ? `（${fmtDay(Date.parse(g.remoteUpdatedAt))}）` : ''}，点击下载覆盖`
             : g && g.remoteError
-              ? '模型版本检查失败，无法判断是否有新版：可点「检查模型更新」重试'
+              ? '模型版本检查失败，无法判断是否有新版：可点「检查」重试'
               : g ? '已是最新版本，无需更新' : '正在检查上游模型版本…',
-        onClick: () => { ctx.runTask('rime', 'install_grammar', {}).catch(() => {}); },
+        onClick: () => { ctx.runTask('rime', 'install_grammar', { model: modelDef.id }).catch(() => {}); },
       });
-      const modelLine = wanxiang
-        ? el('span', { class: 'muted', style: 'font-size:12px', text: `已装 · ${ctx.fmtSize(wanxiang.size)}` })
-        : el('span', { class: 'muted', style: 'font-size:12px', text: '未装' });
 
-      const checkBtn = ui.button({
-        label: S.checkingGrammar ? '⏳ 检测中…' : '⟳ 检查模型更新',
-        disabled: S.checkingGrammar,
-        onClick: () => checkGrammarUpstream(true),
-      });
+      const checkBtn = checkButton(S.checkingGrammar, () => checkGrammarUpstream(true), '检查上游模型版本');
 
       const schemes = (S.grammar && S.grammar.schemes) || [];
-      return ui.card('语法模型', el('div', {}, [
-        el('div', { class: 'row', style: 'gap:8px; align-items:center' }, [modelBtn, checkBtn, modelLine]),
-        grammarUpstreamLine(),
-        el('div', { class: 'muted', style: 'margin-top:6px', text: '同一个模型，按方案单独开关 · 只写各方案的 .custom.yaml，不动方案包' }),
+      const schemeId = schemes.some((sc) => sc.id === S.grammarScheme) ? S.grammarScheme : (schemes[0] ? schemes[0].id : '');
+      const chosenScheme = schemes.find((sc) => sc.id === schemeId) || null;
+      return el('div', {}, [
+        el('div', { class: 'card__title', style: 'font-size:13px; margin-bottom:var(--space-2)', text: '语法模型' }),
+        rowBlock('模型', [sel, buttonGroup(modelBtn, checkBtn)], grammarStatusLine(wanxiang)),
         schemes.length
-          ? el('div', {}, schemes.map((sc) => grammarSwitch(sc)))
-          : el('div', { class: 'muted', text: '未装拼音方案' }),
-      ]));
+          ? el('div', { style: 'margin-top:var(--space-3)' }, [grammarToggleRow(schemes, schemeId, chosenScheme)])
+          : el('div', { class: 'muted', style: 'margin-top:var(--space-3)', text: '未装拼音方案' }),
+      ]);
     }
 
-    function grammarSwitch(sc) {
+    function grammarToggleRow(schemes, schemeId, sc) {
       const on = !!sc.enabled;
       const builtin = sc.source === 'builtin';
-      const note = ({
-        builtin: '自带',
-        custom: '已开',
-        'custom-off': '已关',
-        none: '未开',
+      const desc = ({
+        builtin: '自带 grammar 段',
+        custom: '已启用 · 写入方案补丁 .custom.yaml',
+        'custom-off': '已停用 · 补丁里 grammar: null',
+        none: '未启用 · 启用时写入方案补丁',
       })[sc.source] || '';
+      const sel = distSelect(schemes, schemeId, (v) => { S.grammarScheme = v; render(); });
       const btn = ui.button({
         label: on ? '停用' : '启用',
         kind: on ? '' : 'primary',
-        style: 'padding:2px 12px; font-size:12px',
         title: on
           ? (builtin ? '写 grammar: null 覆盖方案自带的 grammar（方案包不动）' : '删掉用户补丁里的 grammar 段')
           : '为该方案补上 grammar 段并重新部署',
         onClick: () => toggleGrammar(sc),
       });
-      return el('div', {
-        style: 'display:flex; align-items:center; gap:8px; min-height:26px; margin-top:2px',
-      }, [
-        el('span', { text: sc.name }),
-        el('span', { class: 'muted', style: 'font-size:11px', text: note }),
-        btn,
-      ]);
+      return rowBlock('方案', [sel, buttonGroup(btn)], el('div', { class: 'muted', style: 'font-size:12px', text: desc }));
     }
 
     async function toggleGrammar(sc) {

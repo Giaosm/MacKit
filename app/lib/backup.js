@@ -1,7 +1,8 @@
-// MacKit · 备份中心（后端模块）：把 Rime 用户数据备份到 WebDAV，或从中恢复。
+// MacKit · 备份中心（后端模块）：把 Rime 用户数据备份到 WebDAV / 本地 JSON，或从中恢复。
 // 只装四类：自造词 / 词频 / 万象手动排序（*.userdb）与自定义短语表。
-// 方案、词库、皮肤、语法模型都能重新下载，不进包；备份只存云端，不落本地文件。
+// 方案、词库、皮肤、语法模型都能重新下载，不进包。
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as paths from './paths.js';
@@ -15,6 +16,9 @@ const { DAV_ERR } = webdav;
 
 const PAYLOAD_TYPE = 'rime-userdata';
 const PAYLOAD_VERSION = 1;
+/** 本地导入的暂存文件名：`import-<16 位 hex>.json`（存 ~/.mackit/cache）。 */
+const IMPORT_ID_RE = /^[a-f0-9]{16}$/;
+const IMPORT_FILE_RE = /^import-[a-f0-9]{16}\.json$/;
 
 /** 备份包里允许出现的根级名字（与安装保护名单里的「不可重建」数据一致）。 */
 export function isUserDataName(name) {
@@ -190,7 +194,113 @@ async function uploadNow(ctx, cfg, avoidName = null) {
   return name;
 }
 
+/** 清理 1 小时前遗留的导入暂存文件（任务被取消 / 上传后未提交任务）。 */
+function cleanupStaleImports() {
+  try {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const name of fs.readdirSync(paths.CACHE_DIR)) {
+      if (!IMPORT_FILE_RE.test(name)) continue;
+      const full = path.join(paths.CACHE_DIR, name);
+      try { if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { force: true }); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+/** 解析并校验备份 JSON 文本，返回 payload。 */
+function parsePayloadText(text) {
+  let payload;
+  try { payload = JSON.parse(text); } catch { throw new AppError(ERR.PARSE_FAILED, '备份文件不是合法 JSON'); }
+  validatePayload(payload);
+  return payload;
+}
+
+/** 本地导出：生成与 WebDAV 备份相同格式的 JSON 文件内容。 */
+export function buildLocalBackup() {
+  const payload = collectPayload();
+  return { name: webdav.buildBackupName(), text: JSON.stringify(payload) };
+}
+
+/** 本地导入第一步：校验上传内容并暂存到 cache，返回任务用的短 id。 */
+export function stageLocalImport(raw) {
+  const text = String(raw == null ? '' : raw);
+  if (!text.trim()) throw new AppError(ERR.PARSE_FAILED, '备份文件为空');
+  const payload = parsePayloadText(text);
+  paths.ensureDirs();
+  cleanupStaleImports();
+  const id = crypto.randomBytes(8).toString('hex');
+  const file = path.join(paths.CACHE_DIR, `import-${id}.json`);
+  try {
+    fs.writeFileSync(file, text, { encoding: 'utf8', mode: 0o600 });
+  } catch (err) {
+    throw new AppError(ERR.IO_ERROR, '暂存导入文件失败', String(err && err.message));
+  }
+  return { id, count: Object.keys(payload.files).length };
+}
+
+/** 本地导入前把当前用户数据另存一份到 ~/.mackit/backups/。 */
+function saveLocalPreImport(ctx) {
+  const { name, text } = buildLocalBackup();
+  const dir = path.join(paths.MACKIT_DIR, 'backups');
+  const dest = path.join(dir, `pre-import-${name}`);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(dest, text, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(dest, 0o600); } catch { /* ignore */ }
+  } catch (err) {
+    throw new AppError(ERR.IO_ERROR, '保存导入前备份失败', `${dest}: ${err && err.message}`);
+  }
+  ctx.log('ok', `当前数据已另存：${dest}`);
+}
+
+/** 恢复类任务的公共收尾步骤：关闭输入法 → 写回用户数据 → 重新部署。 */
+function restoreTailSteps(getPayload) {
+  return [
+    { id: 'stop', title: '关闭鼠须管', run: async (ctx) => { await stopSquirrel(ctx); } },
+    {
+      id: 'apply', title: '写回用户数据',
+      run: async (ctx) => {
+        applyPayload(getPayload());
+        ctx.log('ok', '已写回：自造词 / 词频 / 手动排序 / 自定义短语表');
+      },
+    },
+    { id: 'deploy', title: '重新部署', run: async (ctx) => { await deployRime(ctx); } },
+  ];
+}
+
 const actions = {
+  /** 从本地上传的备份文件恢复：校验 → 本地另存当前数据 → 停输入法 → 写回 → 部署。 */
+  local_import: {
+    title: '从本地文件导入',
+    destructive: true,
+    steps: (params) => {
+      let payloadRef = null;
+      const id = String(params.id || '');
+      return [
+        {
+          id: 'read', title: '读取并校验备份文件',
+          run: async (ctx) => {
+            if (!IMPORT_ID_RE.test(id)) throw new AppError(ERR.PARSE_FAILED, '导入标识无效', '请重新选择文件');
+            const file = path.join(paths.CACHE_DIR, `import-${id}.json`);
+            let text;
+            try { text = fs.readFileSync(file, 'utf8'); }
+            catch { throw new AppError(ERR.NOT_FOUND, '导入文件不存在或已过期', '请重新选择文件'); }
+            try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+            payloadRef = parsePayloadText(text);
+            ctx.log('ok', `校验通过（${Object.keys(payloadRef.files).length} 项）`);
+          },
+        },
+        {
+          id: 'prebackup', title: '先把当前数据另存到本地',
+          run: async (ctx) => {
+            if (userDataNames().length) saveLocalPreImport(ctx);
+            else ctx.log('info', '当前没有用户数据，跳过导入前备份');
+          },
+        },
+        ...restoreTailSteps(() => payloadRef),
+      ];
+    },
+  },
+
   /** 备份到 WebDAV：只收集自造词 / 词频 / 手动排序 / 自定义短语表。 */
   webdav_backup: {
     title: '备份到 WebDAV',
@@ -230,8 +340,7 @@ const actions = {
             }
             cfgRef = await readConfig(ctx);
             const text = await webdav.downloadBackup(cfgRef, name, { signal: ctx.signal });
-            payloadRef = JSON.parse(text);
-            validatePayload(payloadRef);
+            payloadRef = parsePayloadText(text);
             ctx.log('ok', `校验通过：${name}（${Object.keys(payloadRef.files).length} 项）`);
           },
         },
@@ -242,21 +351,7 @@ const actions = {
             else ctx.log('info', '当前没有用户数据，跳过恢复前备份');
           },
         },
-        {
-          id: 'stop', title: '关闭鼠须管',
-          run: async (ctx) => { await stopSquirrel(ctx); },
-        },
-        {
-          id: 'apply', title: '写回用户数据',
-          run: async (ctx) => {
-            applyPayload(payloadRef);
-            ctx.log('ok', '已写回：自造词 / 词频 / 手动排序 / 自定义短语表');
-          },
-        },
-        {
-          id: 'deploy', title: '重新部署',
-          run: async (ctx) => { await deployRime(ctx); },
-        },
+        ...restoreTailSteps(() => payloadRef),
       ];
     },
   },

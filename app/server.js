@@ -10,6 +10,7 @@ import * as proxy from './lib/proxy.js';
 import * as runner from './lib/runner.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
 import { DAV_ERR, urlHasCredentials, validateDavUrl } from './lib/webdav.js';
+import { buildLocalBackup, stageLocalImport } from './lib/backup.js';
 import { parseReqUrl } from './lib/requrl.js';
 // 模块清单（web/ 下，前后端共用）：决定加载哪些模块、侧边栏有哪些入口。
 import { BACKEND_MODULES } from './web/modules.js';
@@ -94,27 +95,36 @@ function sendError(res, err) { const obj = toErrObj(err); sendJson(res, statusFo
 
 // 请求体
 const MAX_BODY = 1_000_000;
+const MAX_IMPORT_BODY = 32 * 1024 * 1024;
 
-function readBody(req) {
+function readRawBody(req, maxBytes = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let done = false;
     req.on('data', (c) => {
+      if (done) return;
       size += c.length;
-      if (size > MAX_BODY) { reject(new AppError(ERR.PARSE_FAILED, '请求体过大（>1MB）')); req.destroy(); return; }
+      if (size > maxBytes) {
+        done = true;
+        reject(new AppError(ERR.PARSE_FAILED, `请求体过大（>${Math.round(maxBytes / 1024 / 1024)}MB）`));
+        req.destroy();
+        return;
+      }
       chunks.push(c);
     });
-    req.on('end', () => {
-      if (chunks.length === 0) return resolve({});
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw.trim()) return resolve({});
-      try {
-        const obj = JSON.parse(raw);
-        resolve(obj && typeof obj === 'object' ? obj : {});
-      } catch { reject(new AppError(ERR.PARSE_FAILED, '请求体不是合法 JSON')); }
-    });
-    req.on('error', reject);
+    req.on('end', () => { if (!done) resolve(Buffer.concat(chunks).toString('utf8')); });
+    req.on('error', (err) => { if (!done) { done = true; reject(err); } });
   });
+}
+
+async function readBody(req) {
+  const raw = await readRawBody(req);
+  if (!raw.trim()) return {};
+  try {
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch { throw new AppError(ERR.PARSE_FAILED, '请求体不是合法 JSON'); }
 }
 
 // 静态文件
@@ -351,6 +361,25 @@ async function handleApi(req, res, url) {
     });
     return;
   }
+  // 备份中心 · 本地导出 / 导入暂存
+  if (method === 'GET' && pathname === '/api/backup/export') {
+    requireUiTriggered(req, '导出本地备份');
+    const { name, text } = buildLocalBackup();
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${name}"`,
+      'Cache-Control': 'no-store',
+      'Content-Length': Buffer.byteLength(text),
+    });
+    res.end(text);
+    return;
+  }
+  if (method === 'POST' && pathname === '/api/backup/upload') {
+    const raw = await readRawBody(req, MAX_IMPORT_BODY);
+    ok(res, stageLocalImport(raw));
+    return;
+  }
+
   // WebDAV 备份（配置 / 列表走同步接口；上传 / 恢复 / 删除走任务流 POST /api/tasks）
   if (method === 'GET' && pathname === '/api/webdav/config') {
     const c = store.publicWebdav();

@@ -1,6 +1,6 @@
 # MacKit
 
-macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成系统初始化、Rime 输入法管理、WebDAV 备份、应用解隔离和 LibreTV 运行。
+macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成系统初始化、Rime 输入法管理、备份与恢复、应用解隔离和 LibreTV 运行。
 
 - **零依赖**：只用 Node 内置模块，不需要 `npm install`
 - **本机运行**：MacKit 自身只监听 `127.0.0.1`，界面不加载任何 CDN / 外链资源
@@ -13,7 +13,7 @@ macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠�
 | --- | --- | --- |
 | **系统初始化** | 设置 Git 全局项（`user.name`、`user.email`、`safe.directory`、代理、`credential.helper`），把 GitHub Token 存进钥匙串 | 需要本机已装 `git`；Token 只写入 macOS 钥匙串 |
 | **Rime 输入法** | 安装 / 更新万象拼音（官方整包）与雾凇拼音（跟随 `main` 分支），两套可并存切换；管理语法模型、皮肤布局、自定义短语表 | 需要鼠须管（Squirrel）；会写入 `~/Library/Rime` |
-| **备份中心** | 把 Rime 用户数据（`*.userdb`、自定义短语表）备份到自己的 WebDAV，换机一键恢复 | 需要 WebDAV；凭据保存在 `~/.mackit/webdav.json`（权限 600） |
+| **备份中心** | 把 Rime 用户数据（`*.userdb`、自定义短语表）备份到自己的 WebDAV，或导出为本地 JSON 文件并导入恢复 | WebDAV 需先配置；凭据保存在 `~/.mackit/webdav.json`（权限 600） |
 | **应用解隔离** | 扫描 `/Applications` 或手动粘贴路径，批量移除 `com.apple.quarantine` | 个别应用会弹系统管理员授权 |
 | **LibreTV** | 下载官方预构建包并以子进程常驻运行（不内置任何点播 / 直播源） | 需要联网下载；默认仅本机 `127.0.0.1:19080` |
 
@@ -24,7 +24,7 @@ MacKit 自身更新在**顶栏右侧的版本胶囊**上（`更新（N）` / `�
 - macOS 11 或更新
 - Node.js 20+（Homebrew 或官网安装包均可；不需要执行 `npm install`）
 - `git`（用于 MacKit 自更新；ZIP 下载的副本无法自动更新）
-- 可选：鼠须管 Squirrel（Rime 模块）、WebDAV 服务（备份中心）
+- 可选：鼠须管 Squirrel（Rime 模块）、WebDAV 服务（备份中心云端备份，本地导出 / 导入不需要）
 
 ## 安装
 
@@ -97,6 +97,7 @@ git clone https://github.com/Giaosm/MacKit.git
 | `logs/`、`history/` | 任务日志与最近 10 条任务历史 |
 | `cache/` | 上游版本检查、雾凇安装基线等缓存 |
 | `webdav.json` | WebDAV 地址与凭据（权限 600） |
+| `backups/` | 本地导入前自动另存的当前用户数据 |
 | `libretv/` | LibreTV 程序目录、状态、日志与访问密码（权限 600） |
 
 ### 安装产物

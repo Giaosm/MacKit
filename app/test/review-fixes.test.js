@@ -3,11 +3,16 @@
  *   1. patchYaml（apply_appearance 依赖）不再因 trailingYamlComment / findPatchLine 缺失而抛错；
  *   2. 备份白名单包含双拼短语表 custom_phrase_double.txt；
  *   3. LibreTV 版本比较与降级保护；
- *   4. redactParams 递归脱敏嵌套敏感字段。
+ *   4. redactParams 递归脱敏嵌套敏感字段；
+ *   5. 方案选单优先读 default.custom.yaml，避免编译产物滞后导致按钮不刷新。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { patchYaml } from '../lib/rime.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { patchYaml, lastHeaderDate, digestFromReleasePage } from '../lib/rime.js';
 import { isUserDataName } from '../lib/backup.js';
 import { cmpVersion } from '../lib/libretv.js';
 import { redactParams } from '../lib/store.js';
@@ -98,4 +103,47 @@ test('redactParams：顶层与嵌套敏感键都脱敏，且不改原对象', ()
   assert.equal(out.list[1].ok, true);
   assert.equal(input.password, 'p1');
   assert.equal(input.nested.token, 't1');
+});
+
+test('lastHeaderDate / digestFromReleasePage：解析上游日期与资产摘要', () => {
+  const headers = [
+    'HTTP/2 302', 'content-length: 0', '',
+    'HTTP/2 200', 'last-modified: Tue, 22 Dec 2026 09:05:09 GMT', 'content-length: 383997996',
+  ].join('\n');
+  assert.equal(lastHeaderDate(headers), '2026-12-22T09:05:09.000Z');
+  assert.equal(lastHeaderDate('no headers'), null);
+
+  const html = [
+    '<clipboard-copy aria-label="Copy to clipboard digest for a.dlm" type="button" value="sha256:' + 'a'.repeat(64) + '"></clipboard-copy>',
+    '<clipboard-copy id="x" aria-label="Copy to clipboard digest for wanxiang-lts-zh-hans.gram" value="sha256:' + 'b'.repeat(64) + '" data-view="1"></clipboard-copy>',
+  ].join('\n');
+  assert.equal(digestFromReleasePage(html, 'wanxiang-lts-zh-hans.gram'), `sha256:${'b'.repeat(64)}`);
+  assert.equal(digestFromReleasePage(html, 'missing.gram'), null);
+});
+
+test('listedSchemas：优先读 default.custom.yaml，编译产物滞后时也能立即反映启用', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mackit-rime-listed-'));
+  try {
+    const rimeDir = path.join(dir, 'Library', 'Rime');
+    fs.mkdirSync(path.join(rimeDir, 'build'), { recursive: true });
+    fs.writeFileSync(path.join(rimeDir, 'build', 'default.yaml'), 'schema_list:\n  - schema: rime_ice\n', 'utf8');
+    fs.writeFileSync(path.join(rimeDir, 'default.custom.yaml'),
+      'patch:\n  schema_list:\n    - schema: double_pinyin_flypy\n    - schema: rime_ice\n', 'utf8');
+    fs.writeFileSync(path.join(rimeDir, 'rime_ice.schema.yaml'), 'schema:\n  schema_id: rime_ice\n', 'utf8');
+    fs.writeFileSync(path.join(rimeDir, 'double_pinyin_flypy.schema.yaml'), 'schema:\n  schema_id: double_pinyin_flypy\n', 'utf8');
+    const rimeUrl = new URL('../lib/rime.js', import.meta.url).href;
+    const script = `import rime from ${JSON.stringify(rimeUrl)};`
+      + 'const a = await rime.queries.appearance();'
+      + "console.log(JSON.stringify({ item: a.riceSchemes.find((x) => x.id === 'double_pinyin_flypy'), currentSchema: a.currentSchema }));";
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, HOME: dir }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const { item, currentSchema } = JSON.parse(r.stdout.trim());
+    assert.equal(item.installed, true);
+    assert.equal(item.ready, true);
+    assert.equal(currentSchema, 'double_pinyin_flypy');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1,8 +1,8 @@
 // MacKit · 备份中心（视图）
 
-// WebDAV 备份区块 + 弹窗：非路由子模块（必须落在 web/ 下，由本文件相对引入；
+// 备份与恢复卡片 + WebDAV 弹窗：非路由子模块（必须落在 web/ 下，由本文件相对引入；
 // 切勿把它加进 app.js 的 VIEW_MODULES，否则会多出一个空白路由页）。
-import { buildWebdavSection } from './backups-webdav.js';
+import { buildBackupSection } from './backups-webdav.js';
 
 export default {
   id: 'backups',
@@ -14,13 +14,8 @@ export default {
     const body = el('div');
     root.append(head, body);
 
-    head.append(
-      el('div', {}, [
-        el('h1', { text: '备份中心' }),
-        el('div', { class: 'muted', text: 'Rime 用户数据备份到 WebDAV · 换电脑一键恢复' }),
-      ]),
-    );
-    body.append(buildWebdavSection(ctx));
+    head.append(el('h1', { text: '备份中心' }));
+    body.append(buildBackupSection(ctx));
   },
 
   unmount() { /* 订阅由 app.js 统一回收 */ },

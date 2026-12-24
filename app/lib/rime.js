@@ -357,11 +357,12 @@ function parseSelectedSchema(text) {
   return null;
 }
 
-// F4 结果优先，其次才是置顶配置
+// F4 结果优先，其次才是用户补丁 / 包内默认 / 编译产物（源配置比编译产物更新及时）
 function readCurrentSchema() {
   return parseSelectedSchema(readTextSafe(paths.RIME_USER_YAML))
-      || parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
       || parseFirstSchema(readTextSafe(paths.RIME_DEFAULT_CUSTOM))
+      || parseFirstSchema(readTextSafe(rimePath('default.yaml')))
+      || parseFirstSchema(readTextSafe(paths.RIME_BUILD_DEFAULT))
       || null;
 }
 
@@ -477,6 +478,8 @@ const GRAMMAR_MODEL_NAME = 'wanxiang-lts-zh-hans.gram';
 const GRAMMAR_REPO = 'amzxyz/rime-wanxiang-data';
 const GRAMMAR_MODEL_URL = `https://github.com/${GRAMMAR_REPO}/releases/download/LTS/${GRAMMAR_MODEL_NAME}`;
 const GRAMMAR_RELEASE_API = `https://api.github.com/repos/${GRAMMAR_REPO}/releases/tags/LTS`;
+/** Release 资产列表页（API 限流时从这里解析 sha256 摘要）。 */
+const GRAMMAR_ASSETS_PAGE = `https://github.com/${GRAMMAR_REPO}/releases/expanded_assets/LTS`;
 function grammarModelPath() { return paths.RIME_DIR + '/' + GRAMMAR_MODEL_NAME; }
 
 // —— 语法模型开关（按方案独立）——
@@ -496,11 +499,11 @@ const GRAMMAR_PARAMS = Object.freeze([
   ['rear_penalty', -18],
 ]);
 
-/** 当前装着的拼音主方案（万象 + 雾凇；依赖方案不算）。 */
-/** 方案选单里实际列出的 id（编译产物 → 用户补丁 → 发行包自带）。
- *  雾凇整包把 8 个主方案文件全带上了，但没进选单的只是「包里的备选」，不算用户装了。 */
+/** 方案选单里实际列出的 id（用户补丁 → 发行包默认 → 编译产物）。
+ *  用户补丁 / 包内 default.yaml 是源配置，编译产物 build/default.yaml 可能晚一步才更新，
+ *  所以优先读前两者；雾凇整包把 8 个主方案文件全带上了，但没进选单的只是「包里的备选」，不算用户装了。 */
 function listedSchemas() {
-  for (const p of [paths.RIME_BUILD_DEFAULT, paths.RIME_DEFAULT_CUSTOM, rimePath('default.yaml')]) {
+  for (const p of [paths.RIME_DEFAULT_CUSTOM, rimePath('default.yaml'), paths.RIME_BUILD_DEFAULT]) {
     const text = readTextSafe(p);
     if (!text) continue;
     const ids = [];
@@ -677,7 +680,10 @@ async function verifyModelFile(ctx, file, remote) {
   if (size < remote.size) return 'short';
   if (size > remote.size) return 'over';
   const digest = typeof remote.digest === 'string' ? remote.digest : '';
-  if (!digest.startsWith('sha256:')) return 'ok'; // 上游没给摘要：大小一致即认为完整
+  if (!digest.startsWith('sha256:')) {
+    ctx.log('warn', '上游未提供 SHA-256 摘要，本次仅按文件大小校验');
+    return 'ok'; // 上游没给摘要：大小一致即认为完整
+  }
   const want = digest.slice(7).toLowerCase();
   const got = await sha256Of(file);
   if (got === want) { ctx.log('ok', `SHA-256 校验通过（${got.slice(0, 12)}…）`); return 'ok'; }
@@ -1500,8 +1506,31 @@ function lastContentLength(text) {
   return size;
 }
 
-// 拉取万象模型在上游的 size 与上传时间（两级兜底）。
+/** 从 `curl -sSIL` 的输出里取最后一个 Last-Modified 响应头（ISO 时间）。 */
+export function lastHeaderDate(text) {
+  let val = null;
+  for (const m of String(text || '').matchAll(/^last-modified:\s*(.+?)\s*$/gim)) val = m[1];
+  if (!val) return null;
+  const t = Date.parse(val);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** 从 GitHub release 资产页 HTML 里取指定文件的 sha256 摘要（不依赖 API，避开限流）。 */
+export function digestFromReleasePage(html, fileName) {
+  const text = String(html || '');
+  for (const m of text.matchAll(/<clipboard-copy\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!tag.includes(`aria-label="Copy to clipboard digest for ${fileName}"`)) continue;
+    const v = /value="(sha256:[0-9a-f]{64})"/i.exec(tag);
+    if (v) return v[1];
+  }
+  return null;
+}
+
+// 拉取万象模型在上游的 size / 上传时间 / sha256 摘要（三级兜底）。
 async function fetchGrammarRemote() {
+  let size = null;
+  let updatedAt = null;
   try {
     const res = await exec.run('curl',
       ['-fsSL', '--max-time', '30', '-H', 'Accept: application/vnd.github+json', GRAMMAR_RELEASE_API],
@@ -1509,29 +1538,39 @@ async function fetchGrammarRemote() {
     if (res.code === 0) {
       const data = JSON.parse(res.stdout);
       const asset = (data.assets || []).find((a) => a && a.name === GRAMMAR_MODEL_NAME);
-      if (asset) {
-        return {
-          size: Number(asset.size) || null,
-          updatedAt: asset.updated_at || data.published_at || null,
-          // GitHub 对 release 资产给 sha256 摘要：能真正验证「内容对不对」，不只是字节数
-          digest: asset.digest || null,
-          error: null,
-        };
+      if (!asset) {
+        return { size: null, updatedAt: null, digest: null, error: `LTS 通道里没有 ${GRAMMAR_MODEL_NAME}` };
       }
-      return { size: null, updatedAt: null, digest: null, error: `LTS 通道里没有 ${GRAMMAR_MODEL_NAME}` };
+      size = Number(asset.size) || null;
+      updatedAt = asset.updated_at || data.published_at || null;
+      // GitHub 对 release 资产给 sha256 摘要：能真正验证「内容对不对」，不只是字节数
+      const digest = typeof asset.digest === 'string' && asset.digest ? asset.digest : null;
+      if (digest) return { size, updatedAt, digest, error: null };
+      // 资产没有摘要时不提前返回，继续走 ③ 从资产列表页补摘要
     }
   } catch { /* 落到 ② */ }
 
+  // ② HEAD 拿精确大小 + 最后修改时间（API 没给 size 时）；③ 资产列表页补 sha256 摘要（API 常被限流）
+  if (!size) {
+    try {
+      const res = await exec.run('curl',
+        ['-sSIL', '--max-time', '30', GRAMMAR_MODEL_URL], { timeoutMs: 45_000 });
+      if (res.code === 0) {
+        size = lastContentLength(res.stdout);
+        updatedAt = lastHeaderDate(res.stdout) || updatedAt;
+      }
+    } catch { /* 继续尝试资产页 */ }
+  }
+
+  let digest = null;
   try {
     const res = await exec.run('curl',
-      ['-sSIL', '--max-time', '30', GRAMMAR_MODEL_URL], { timeoutMs: 45_000 });
-    if (res.code === 0) {
-      const size = lastContentLength(res.stdout);
-      if (size) return { size, updatedAt: null, digest: null, error: null };
-    }
-  } catch { /* 两级都失败，下面统一报错 */ }
+      ['-fsSL', '--max-time', '30', GRAMMAR_ASSETS_PAGE], { timeoutMs: 45_000 });
+    if (res.code === 0) digest = digestFromReleasePage(res.stdout, GRAMMAR_MODEL_NAME);
+  } catch { /* 摘要拿不到就退回只按大小校验 */ }
 
-  return { size: null, updatedAt: null, digest: null, error: '上游版本信息拉取失败（API 与文件头均不可达）' };
+  if (size) return { size, updatedAt, digest, error: null };
+  return { size: null, updatedAt, digest, error: '上游版本信息拉取失败（API 与文件头均不可达）' };
 }
 
 // GET /api/rime/grammar-upstream → 万象模型是否有新版本。

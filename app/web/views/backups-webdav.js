@@ -1,37 +1,120 @@
-// MacKit · 备份中心 · WebDAV 备份（非路由模块）
+// MacKit · 备份中心 · 本地备份与 WebDAV 备份（非路由模块）
 
-// 构建「WebDAV 备份」区块（与页面其它卡同一视觉体系）。
-export function buildWebdavSection(ctx) {
+// 构建「备份与恢复」卡片：左侧本地文件导入导出，右侧 WebDAV 云端备份。
+export function buildBackupSection(ctx) {
   const { el, ui } = ctx;
+
+  const fileInput = el('input', {
+    type: 'file', accept: '.json,application/json', style: 'display:none',
+    on: {
+      change: (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (file) importLocal(ctx, file);
+      },
+    },
+  });
+  const exportBtn = ui.button({ label: '⬇ 导出到本地', kind: 'primary', onClick: () => exportLocal(ctx, exportBtn) });
+  const importBtn = ui.button({ label: '⬆ 从本地导入', onClick: () => pickImportFile(ctx, fileInput) });
 
   const backupBtn = ui.button({ label: '备份', kind: 'primary', onClick: () => runBackup(ctx, backupBtn) });
   const recordsBtn = ui.button({ label: '查看记录', onClick: () => openRecordsModal(ctx) });
   const configBtn = ui.button({ label: '配置 WEBDAV', onClick: () => openSettingsModal(ctx) });
 
-  return ui.card('WebDAV 备份', el('div', {}, [
-    el('div', { class: 'muted', text: '只备份 Rime 用户数据（自造词 / 词频 / 万象手动排序 / 自定义短语表）到你的 WebDAV，换机后可直接恢复' }),
-    el('div', { class: 'row row--between section' }, [
-      el('div', { class: 'row' }, [backupBtn, recordsBtn]),
-      configBtn,
+  return ui.card('备份与恢复', el('div', {}, [
+    el('div', { class: 'muted', text: '备份范围：Rime 用户数据（自造词 / 词频 / 万象手动排序 / 自定义短语表）。方案、词库、皮肤与语法模型可重新下载，不包含在备份中。' }),
+    el('div', { class: 'split-cols', style: 'margin-top:var(--space-4)' }, [
+      el('div', {}, [
+        el('div', { class: 'card__title', style: 'font-size:13px; margin-bottom:var(--space-2)', text: '本地备份' }),
+        el('div', { class: 'muted', style: 'font-size:13px', text: '导出为一个 JSON 文件，或选择之前导出的文件导入恢复。' }),
+        el('div', { class: 'row', style: 'margin-top:var(--space-3)' }, [exportBtn, importBtn, fileInput]),
+        el('div', { class: 'muted', style: 'margin-top:var(--space-2); font-size:12px', text: '导入前会自动把当前数据另存到 ~/.mackit/backups/；与 WebDAV 备份格式互通。' }),
+      ]),
+      el('div', { class: 'split-cols__line' }),
+      el('div', {}, [
+        el('div', { class: 'card__title', style: 'font-size:13px; margin-bottom:var(--space-2)', text: 'WebDAV 备份' }),
+        el('div', { class: 'muted', style: 'font-size:13px', text: '上传到自己的 WebDAV；换机后可从备份记录里恢复。' }),
+        el('div', { class: 'row row--between', style: 'margin-top:var(--space-3)' }, [
+          el('div', { class: 'row' }, [backupBtn, recordsBtn]),
+          configBtn,
+        ]),
+        el('div', { class: 'muted', style: 'margin-top:var(--space-2); font-size:12px', text: '保存在 WebDAV 的 MacKit/ 目录；恢复前会自动把当前数据再传一份到云端。' }),
+      ]),
     ]),
   ]));
 }
 
+async function withBusyButton(ctx, btn, busyLabel, fn) {
+  if (!btn || btn.disabled) return;
+  const idle = btn.textContent;
+  ctx.ui.setButton(btn, { label: busyLabel, disabled: true });
+  try { await fn(); } finally { ctx.ui.setButton(btn, { label: idle, disabled: false }); }
+}
+
+function toastTaskResult(ui, task, { ok, cancelled, fail }) {
+  if (task.status === 'ok') ui.toast('ok', ok);
+  else if (task.status === 'cancelled') ui.toast('warn', cancelled);
+  else ui.toast('err', fail);
+}
+
+async function exportLocal(ctx, btn) {
+  await withBusyButton(ctx, btn, '⏳ 导出中…', async () => {
+    try {
+      await ctx.downloadFile('/api/backup/export', 'mackit-backup.json');
+      ctx.ui.toast('ok', '已导出本地备份');
+    } catch (err) {
+      ctx.ui.toast('err', err.message || '导出失败');
+    }
+  });
+}
+
+function pickImportFile(ctx, fileInput) {
+  if (ctx.state.running) { ctx.ui.toast('warn', '有任务正在运行，请等待结束后再导入'); return; }
+  fileInput.click();
+}
+
+async function importLocal(ctx, file) {
+  const { el, ui } = ctx;
+  const ok = await ui.confirmDialog({
+    title: '从本地文件导入？',
+    confirmLabel: '确认导入',
+    body: el('div', {}, [
+      el('p', { class: 'muted', text: `将从「${file.name}」恢复：自造词、词频、万象手动排序与自定义短语表。` }),
+      el('div', { class: 'err-box section', text: '⚠ 会覆盖本机对应的用户数据；导入前会先把当前数据另存到 ~/.mackit/backups/。' }),
+    ]),
+  });
+  if (!ok) return;
+
+  let text;
+  try { text = await file.text(); }
+  catch { ui.toast('err', '读取本地文件失败'); return; }
+
+  let staged;
+  try { staged = await ctx.apiRaw('POST', '/api/backup/upload', text); }
+  catch (err) { ui.toast('err', err.message || '备份文件校验失败'); return; }
+
+  try {
+    const t = await ctx.runTask('backup', 'local_import', { id: staged.id }, { confirm: true });
+    if (t === null) return;
+    toastTaskResult(ui, t, {
+      ok: `已从本地文件导入「${file.name}」`, cancelled: '导入已取消', fail: '导入失败，请查看日志',
+    });
+  } catch { /* runTask 内部已 toast */ }
+}
+
 // 立即备份：直接跑 `webdav_backup`（新增文件、不覆盖本机任何东西，故无需二次确认）。
 async function runBackup(ctx, btn) {
-  const idle = btn.textContent;
-  ctx.ui.setButton(btn, { label: '⏳ 备份中…', disabled: true });
-  try {
-    const t = await ctx.runTask('backup', 'webdav_backup', {});
-    if (t === null) return; // 已有任务在运行，runTask 内部已 toast 提示
-    if (t.status === 'ok') ctx.ui.toast('ok', '已备份到 WebDAV');
-    else if (t.status === 'cancelled') ctx.ui.toast('warn', '备份已取消');
-    else ctx.ui.toast('err', '备份失败，请查看日志');
-  } catch {
-    /* runTask 提交失败时内部已 toast，这里不重复 */
-  } finally {
-    ctx.ui.setButton(btn, { label: idle, disabled: false });
-  }
+  await withBusyButton(ctx, btn, '⏳ 备份中…', async () => {
+    try {
+      const t = await ctx.runTask('backup', 'webdav_backup', {});
+      if (t === null) return; // 已有任务在运行，runTask 内部已 toast 提示
+      toastTaskResult(ctx.ui, t, {
+        ok: '已备份到 WebDAV', cancelled: '备份已取消', fail: '备份失败，请查看日志',
+      });
+    } catch {
+      /* runTask 提交失败时内部已 toast，这里不重复 */
+    }
+  });
 }
 
 // 弹窗 A：WebDAV 备份记录。
@@ -135,9 +218,9 @@ function openRecordsModal(ctx) {
     try {
       const t = await ctx.runTask('backup', 'webdav_restore', { name: it.name }, { confirm: true });
       if (t === null) return; // 已有任务在运行，runTask 内部已 toast（finally 仍会重开记录弹窗）
-      if (t.status === 'ok') ui.toast('ok', `已从 WebDAV 恢复「${it.name}」`);
-      else if (t.status === 'cancelled') ui.toast('warn', '恢复已取消');
-      else ui.toast('err', '恢复失败，请查看日志');
+      toastTaskResult(ui, t, {
+        ok: `已从 WebDAV 恢复「${it.name}」`, cancelled: '恢复已取消', fail: '恢复失败，请查看日志',
+      });
     } catch { /* runTask 内部已 toast */ }
     finally {
       // 记录弹窗已被危险确认顶掉（同屏单例）→ 无论如何都重新打开，拉取最新列表与统计行
@@ -159,9 +242,9 @@ function openRecordsModal(ctx) {
     try {
       const t = await ctx.runTask('backup', 'webdav_delete', { name: it.name }, { confirm: true });
       if (t === null) return; // 已有任务在运行，runTask 内部已 toast（finally 仍会重开记录弹窗）
-      if (t.status === 'ok') ui.toast('ok', `已删除「${it.name}」`);
-      else if (t.status === 'cancelled') ui.toast('warn', '删除已取消');
-      else ui.toast('err', '删除失败，请查看日志');
+      toastTaskResult(ui, t, {
+        ok: `已删除「${it.name}」`, cancelled: '删除已取消', fail: '删除失败，请查看日志',
+      });
     } catch { /* runTask 内部已 toast */ }
     finally {
       // 记录弹窗已被危险确认顶掉（同屏单例）→ 无论如何都重新打开，拉取最新列表与统计行

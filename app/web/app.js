@@ -47,6 +47,7 @@ const $ = (id) => document.getElementById(id);
 const dom = {
   nav: $('nav'), main: $('main'),
   serviceStatus: $('serviceStatus'), serviceText: $('serviceText'),
+  appVersion: $('appVersion'),
   updChip: $('updChip'),
   btnShutdown: $('btnShutdown'),
   historyList: $('historyList'), btnHistoryRefresh: $('btnHistoryRefresh'),
@@ -109,16 +110,50 @@ function fmtSize(bytes) {
 }
 
 // API 客户端
-async function api(method, path, body) {
-  const opt = { method, headers: {} };
-  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+const netError = (err) => ({ code: 'NET_UNREACHABLE', message: '无法连接后端服务', detail: String(err && err.message) });
+
+async function requestJson(path, init) {
   let res;
-  try { res = await fetch(path, opt); }
-  catch (err) { throw { code: 'NET_UNREACHABLE', message: '无法连接后端服务', detail: String(err && err.message) }; }
+  try { res = await fetch(path, init); }
+  catch (err) { throw netError(err); }
   let json = null;
   try { json = await res.json(); } catch { throw { code: 'PARSE_FAILED', message: '响应不是合法 JSON' }; }
   if (!json || json.ok !== true) throw (json && json.error) || { code: 'CMD_FAILED', message: `请求失败（HTTP ${res.status}）` };
   return json.data;
+}
+
+async function api(method, path, body) {
+  const init = { method, headers: {} };
+  if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  return requestJson(path, init);
+}
+
+/** 发送原始文本请求体（用于本地备份导入，避免 JSON 再包一层字符串）。 */
+function apiRaw(method, path, text) {
+  return requestJson(path, { method, headers: { 'Content-Type': 'application/json' }, body: text });
+}
+
+/** 从后端下载文件（带 Content-Disposition 文件名）并触发浏览器保存。 */
+async function downloadFile(path, fallbackName = 'download.json') {
+  let res;
+  try { res = await fetch(path); }
+  catch (err) { throw netError(err); }
+  if (!res.ok) {
+    let json = null;
+    try { json = await res.json(); } catch { /* ignore */ }
+    throw (json && json.error) || { code: 'CMD_FAILED', message: `下载失败（HTTP ${res.status}）` };
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('Content-Disposition') || '';
+  const m = /filename="?([^";]+)"?/i.exec(cd);
+  const name = (m && m[1]) || fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // 共享组件
@@ -540,6 +575,10 @@ async function pollHealth(opts = {}) {
     const recovered = !serviceReachable;
     serviceReachable = true;
     lastHealth = d;
+    if (dom.appVersion && d.version) {
+      dom.appVersion.textContent = `v${d.version}`;
+      dom.appVersion.hidden = false;
+    }
     if (recovered) {
       const webAt = Number(d.webChangedAt) || 0;
       if (webAt > PAGE_LOADED_AT + FRONTEND_STALE_SKEW_MS) { location.reload(); return; }
@@ -733,7 +772,7 @@ async function route() {
 // ctx（视图上下文）
 function makeCtx(subs) {
   return {
-    api, el, state, navigate: (h) => { location.hash = h; },
+    api, apiRaw, downloadFile, el, state, navigate: (h) => { location.hash = h; },
     runTask,
     // 解绑器被主动调用时同步从视图级 subs 移出：视图/面板自己解绑后条目若仍留在
     // subs，会无界增长且闭包一直持有已卸载的 DOM。

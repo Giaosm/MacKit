@@ -139,7 +139,11 @@ p { margin: 0 0 var(--space-2); }
   font-family: var(--font-display);
   font-weight: 600; font-size: 18px; letter-spacing: .3px;
 }
-.topbar__sub { color: var(--fg-muted); font-size: 12px; letter-spacing: .2px; }
+.topbar__ver {
+  color: var(--fg-muted); font-family: var(--font-mono); font-size: 11px; line-height: 1.5;
+  padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-sunken);
+  white-space: nowrap;
+}
 .topbar__right { display: flex; align-items: center; gap: var(--space-3); }
 
 .service-status { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 12px; }
@@ -259,6 +263,19 @@ p { margin: 0 0 var(--space-2); }
   grid-template-columns: repeat(auto-fit, minmax(var(--stat-min, 140px), var(--stat-max, 1fr)));
   gap: var(--space-3) var(--space-4);
   justify-content: start;   /* 限制 max 时靠左排，不把两三条信息摊到整行 */
+}
+
+/* 两栏布局（中间一条竖线；窄屏堆叠时隐藏） */
+.split-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: stretch;
+}
+.split-cols__line { background: var(--border); }
+@media (max-width: 960px) {
+  .split-cols { grid-template-columns: minmax(0, 1fr); }
+  .split-cols__line { display: none; }
 }
 .stat__k { color: var(--fg-muted); font-size: 11px; letter-spacing: .6px; margin-bottom: 1px; }
 /* 只在必要时断行（overflow-wrap:anywhere）：路径能断、邮箱不会在中间被拆成两截 */
