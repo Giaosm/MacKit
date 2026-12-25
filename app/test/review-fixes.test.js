@@ -131,3 +131,69 @@ test('listedSchemas：优先读 default.custom.yaml，编译产物滞后时也�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SSRF 兼容补丁：移除 198.18.0.0/15 后可幂等恢复', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mackit-ssrf-'));
+  try {
+    const chunkDir = path.join(dir, '.mackit', 'libretv', '2.24.5', '.next', 'server', 'chunks');
+    fs.mkdirSync(chunkDir, { recursive: true });
+    const chunk = path.join(chunkDir, '378.js');
+    const orig = '["192.168.0.0",16,"ipv4"],["198.18.0.0",15,"ipv4"],["224.0.0.0",4,"ipv4"],';
+    const patched = '["192.168.0.0",16,"ipv4"],["224.0.0.0",4,"ipv4"],';
+    fs.writeFileSync(chunk, orig, 'utf8');
+    const libretvUrl = new URL('../lib/libretv.js', import.meta.url).href;
+    const script = `import { applySsrfCompat, restoreSsrfCompat } from ${JSON.stringify(libretvUrl)};`
+      + 'const ctx = { log: () => {} };'
+      + 'console.log(JSON.stringify({'
+      + '  n1: applySsrfCompat("2.24.5", ctx, true),'
+      + '  afterApply: (await import("node:fs")).readFileSync(process.argv[1], "utf8"),'
+      + '  n2: applySsrfCompat("2.24.5", ctx, true),'
+      + '  n3: restoreSsrfCompat(ctx),'
+      + '  afterRestore: (await import("node:fs")).readFileSync(process.argv[1], "utf8"),'
+      + '  n4: restoreSsrfCompat(ctx),'
+      + '}));';
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, chunk], {
+      env: { ...process.env, HOME: dir }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim());
+    assert.equal(out.n1, 1);
+    assert.equal(out.afterApply, patched);
+    assert.equal(out.n2, 0);
+    assert.equal(out.n3, 1);
+    assert.equal(out.afterRestore, orig);
+    assert.equal(out.n4, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SSRF 兼容补丁：上游文件变化时不误还原', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mackit-ssrf-'));
+  try {
+    const chunkDir = path.join(dir, '.mackit', 'libretv', '2.24.5', '.next', 'server', 'chunks');
+    fs.mkdirSync(chunkDir, { recursive: true });
+    const chunk = path.join(chunkDir, '378.js');
+    const orig = '["192.168.0.0",16,"ipv4"],["198.18.0.0",15,"ipv4"],["224.0.0.0",4,"ipv4"],';
+    const upstream = '["192.168.0.0",16,"ipv4"],["224.0.0.0",4,"ipv4"],// upstream changed\n';
+    fs.writeFileSync(chunk, orig, 'utf8');
+    const libretvUrl = new URL('../lib/libretv.js', import.meta.url).href;
+    const script = `import { applySsrfCompat, restoreSsrfCompat } from ${JSON.stringify(libretvUrl)};`
+      + 'const fs = await import("node:fs");'
+      + 'const ctx = { log: () => {} };'
+      + 'const n1 = applySsrfCompat("2.24.5", ctx, true);'
+      + 'fs.writeFileSync(process.argv[1], process.argv[2], "utf8");'
+      + 'const n2 = restoreSsrfCompat(ctx);'
+      + 'console.log(JSON.stringify({ n1, n2, after: fs.readFileSync(process.argv[1], "utf8") }));';
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, chunk, upstream], {
+      env: { ...process.env, HOME: dir }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim());
+    assert.equal(out.n1, 1);
+    assert.equal(out.n2, 0);
+    assert.equal(out.after, upstream);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

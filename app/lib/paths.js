@@ -53,6 +53,7 @@ export const GIT_DIR = path.join(REPO_DIR, '.git');
 export const LIBRETV_DIR = path.join(MACKIT_DIR, 'libretv');
 export const LIBRETV_STATE_JSON = path.join(LIBRETV_DIR, 'state.json');
 export const LIBRETV_LOG = path.join(LIBRETV_DIR, 'libretv.log');
+export const LIBRETV_SSRF_COMPAT_JSON = path.join(LIBRETV_DIR, 'ssrf-compat.json');
 /** 避开 8080（LibreTV 默认）与 18080（MacKit） */
 export const LIBRETV_DEFAULT_PORT = 19080;
 

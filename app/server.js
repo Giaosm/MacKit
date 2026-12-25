@@ -17,8 +17,8 @@ import { BACKEND_MODULES } from './web/modules.js';
 function readVersion() {
   try {
     const obj = JSON.parse(fs.readFileSync(path.join(paths.APP_DIR, 'package.json'), 'utf8'));
-    return typeof obj.version === 'string' ? obj.version : '1.1.0';
-  } catch { return '1.1.0'; }
+    return typeof obj.version === 'string' ? obj.version : '1.1.1';
+  } catch { return '1.1.1'; }
 }
 const VERSION = readVersion();
 

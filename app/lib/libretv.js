@@ -29,6 +29,10 @@ const RELEASE_DOWNLOAD_BASE = 'https://github.com/LibreSpark/LibreTV/releases/do
 const ASSET_RE = /libretv-(\d+(?:\.\d+)*)-standalone\.tar\.gz/;
 /** 只认纯数字版本目录名（自己解压出来的），避免把别的东西当版本 */
 const VERSION_DIR_RE = /^\d+(?:\.\d+)*$/;
+/** Fake-IP 兼容：只动 LibreTV SSRF 名单里的这一条，不做其他改动 */
+const SSRF_NEEDLE = '["198.18.0.0",15,"ipv4"],';
+const SSRF_ANCHOR = '["192.168.0.0",16,"ipv4"],';
+const SSRF_NEXT = '["224.0.0.0",4,"ipv4"],';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -136,6 +140,101 @@ function versionReady(version) {
   if (!version) return false;
   const dir = versionDir(version);
   return fs.existsSync(path.join(dir, 'server.js')) && fs.existsSync(path.join(dir, '.next'));
+}
+
+/** 是否检测到 TUN Fake-IP 网段（198.18.0.0/15）。 */
+function hasFakeIpTun() {
+  let ifaces = {};
+  try { ifaces = os.networkInterfaces(); } catch { return false; }
+  return Object.values(ifaces).flat()
+    .some((i) => /^198\.(18|19)\./.test(String((i && i.address) || '')));
+}
+
+/** 只记录我们实际改过的文件 + 原始/改后哈希，避免误把上游文件当成自己的补丁 */
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+function readCompat() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(paths.LIBRETV_SSRF_COMPAT_JSON, 'utf8'));
+    return Array.isArray(raw && raw.files) ? raw.files : [];
+  } catch { return []; }
+}
+function writeCompat(files) {
+  try {
+    if (!files.length) { fs.rmSync(paths.LIBRETV_SSRF_COMPAT_JSON, { force: true }); return; }
+    fs.mkdirSync(paths.LIBRETV_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(paths.LIBRETV_SSRF_COMPAT_JSON, JSON.stringify({ files }, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(paths.LIBRETV_SSRF_COMPAT_JSON, 0o600); } catch { /* 目录已是 0700 */ }
+  } catch { /* ignore */ }
+}
+
+/** 遍历某版本的 .next/server/chunks/*.js；读写失败时如实告警，不静默吞掉。 */
+function eachSsrfChunk(version, fn, ctx) {
+  const chunksDir = path.join(versionDir(version), '.next', 'server', 'chunks');
+  let files = [];
+  try { files = fs.readdirSync(chunksDir).filter((f) => f.endsWith('.js')); }
+  catch (err) { ctx.log('warn', `读取 ${chunksDir} 失败：${err && err.message}`); return []; }
+  const changed = [];
+  for (const f of files) {
+    const p = path.join(chunksDir, f);
+    try {
+      const src = fs.readFileSync(p, 'utf8');
+      const out = fn(src);
+      if (out !== src) {
+        fs.writeFileSync(p, out, 'utf8');
+        changed.push({ rel: path.relative(versionDir(version), p), src, out });
+      }
+    } catch (err) { ctx.log('warn', `处理 ${p} 失败：${err && err.message}`); }
+  }
+  return changed;
+}
+
+/** 启动时移除 SSRF 名单中的 198.18.0.0/15（仅 Fake-IP 存在时）；幂等。 */
+export function applySsrfCompat(version, ctx, fakeIp = hasFakeIpTun()) {
+  if (!fakeIp) return 0;
+  const changed = eachSsrfChunk(version, (s) => (s.includes(SSRF_ANCHOR + SSRF_NEEDLE)
+    ? s.replace(SSRF_ANCHOR + SSRF_NEEDLE, SSRF_ANCHOR)
+    : s), ctx);
+  if (!changed.length) return 0;
+  const records = readCompat();
+  for (const c of changed) {
+    const entry = { version, rel: c.rel, origSha: sha256(c.src), patchedSha: sha256(c.out) };
+    const i = records.findIndex((r) => r.version === version && r.rel === c.rel);
+    if (i >= 0) records[i] = entry; else records.push(entry);
+  }
+  writeCompat(records);
+  ctx.log('info', '已临时放行 LibreTV SSRF 名单中的 198.18.0.0/15（Fake-IP 兼容，停止时自动恢复）');
+  return changed.length;
+}
+
+/** 停止时按补丁记录精确还原；文件已升级/改动就跳过，绝不误改上游文件。 */
+export function restoreSsrfCompat(ctx) {
+  const records = readCompat();
+  if (!records.length) return 0;
+  const rest = [];
+  let n = 0;
+  for (const r of records) {
+    if (!VERSION_DIR_RE.test(String(r && r.version)) || String((r && r.rel) || '').includes('..')) continue;
+    const p = path.join(versionDir(r.version), r.rel);
+    let cur = '';
+    try { cur = fs.readFileSync(p, 'utf8'); }
+    catch { continue; } // 版本/文件已删除，丢弃记录
+    const h = sha256(cur);
+    if (h === r.origSha) continue; // 已还原
+    if (h !== r.patchedSha || !cur.includes(SSRF_ANCHOR + SSRF_NEXT)) {
+      ctx.log('warn', `跳过恢复 ${p}：文件已变化（可能已升级或手工修改）`);
+      continue;
+    }
+    const out = cur.replace(SSRF_ANCHOR + SSRF_NEXT, SSRF_ANCHOR + SSRF_NEEDLE + SSRF_NEXT);
+    if (sha256(out) !== r.origSha) {
+      ctx.log('warn', `跳过恢复 ${p}：还原结果校验不一致`);
+      continue;
+    }
+    try { fs.writeFileSync(p, out, 'utf8'); n += 1; }
+    catch (err) { ctx.log('warn', `恢复 ${p} 失败：${err && err.message}`); rest.push(r); }
+  }
+  writeCompat(rest);
+  if (n) ctx.log('info', `已恢复 LibreTV SSRF 名单中的 198.18.0.0/15（${n} 个文件）`);
+  return n;
 }
 
 /** 当前该用哪个版本：优先 state 里记的（且目录完好），否则取最大的可用版本。 */
@@ -375,6 +474,7 @@ async function startVersion(ctx, version) {
   if (!versionReady(version)) {
     throw new AppError(ERR.ENV_MISSING, `v${version} 的文件不完整`, `请重新安装（缺 server.js 或 .next）：${dir}`);
   }
+  applySsrfCompat(version, ctx);
   const st = readState();
   const prevOurs = st.pid ? await pidOwnedByUs(st.pid) : false;
   const prevPort = probePort(st);
@@ -415,10 +515,19 @@ async function startVersion(ctx, version) {
   writeState({ version, port, livePort: port, password, lan: st.lan, pid, startedAt: Date.now(), restartPending: false });
   ctx.log('info', `已拉起进程（pid ${pid}，v${version}），等待 http://127.0.0.1:${port} 就绪…`);
 
-  const info = await waitReady(ctx, pid, port);
+  // 启动失败 / 取消时同样要把兼容补丁还原，避免留下放行状态
+  let info = null;
+  try { info = await waitReady(ctx, pid, port); }
+  catch (err) {
+    exec.killPid(pid, 'SIGTERM');
+    clearPid(pid);
+    restoreSsrfCompat(ctx);
+    throw err;
+  }
   if (!info) {
     exec.killPid(pid, 'SIGTERM');
     clearPid(pid);
+    restoreSsrfCompat(ctx);
     throw new AppError(ERR.CMD_FAILED, '启动失败：端口未就绪', tailText(20) || '日志为空');
   }
   ctx.log('ok', `LibreTV v${info.version || version} 已就绪：http://127.0.0.1:${port}`);
@@ -463,6 +572,7 @@ async function stopVersion(ctx) {
   }
   forgetOwner();
   clearPid(pid);
+  restoreSsrfCompat(ctx);
   ctx.log('ok', '服务已停止');
 }
 
