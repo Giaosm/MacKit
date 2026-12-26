@@ -148,6 +148,10 @@ git clone https://github.com/Giaosm/MacKit.git
 **代理怎么走？**  
 `git` / `curl` 子进程会自动跟随 macOS「系统代理」设置（Clash Verge Rev、Shadowrocket 等客户端的「系统代理」模式）；只开 TUN 时检测不到系统代理，不注入任何代理，流量由虚拟网卡接管。软件内没有代理开关。
 
+## 许可证
+
+MacKit 自身代码采用 [MIT 许可证](LICENSE)。所调用 / 安装的开源项目（Rime、万象、雾凇、LibreTV 等）各自遵循自己的许可证，见下方致谢表。
+
 ## 开源项目与致谢
 
 MacKit 自己只负责本地界面、任务调度和配置编排，输入法、方案词库与 LibreTV 都来自以下开源项目（均在安装 / 更新时从对应 GitHub 仓库或官方 Release 获取，不随本仓库分发）：
@@ -162,6 +166,6 @@ MacKit 自己只负责本地界面、任务调度和配置编排，输入法、�
 | [LibreTV](https://github.com/LibreSpark/LibreTV) | 本地影视聚合站（MacKit 下载并运行其官方 standalone 预构建包） | AGPL-3.0 |
 | [Node.js](https://nodejs.org/) | MacKit 运行时 | MIT |
 
-- 上述项目各自遵循其许可证，使用、修改或再分发时请遵守对应条款；MacKit 不修改其代码，也不对其内容负责。
+- 上述项目各自遵循其许可证，使用、修改或再分发时请遵守对应条款；MacKit 不修改上游源码，也不对其内容负责（仅在检测到 TUN Fake-IP 时临时调整已安装 LibreTV 构建产物中的一条 SSRF 网段，停止后自动还原）。
 - MacKit 自身零第三方 npm 依赖；此外会调用 macOS 自带的命令行工具（`git`、`curl`、`unzip`、`tar`、`sips`、`osascript`、`xattr`、`spctl`、`ps`、`lsof` 等）。
 - 感谢以上项目的作者与社区。如果这些项目对你有帮助，欢迎去它们的仓库点个 Star。
