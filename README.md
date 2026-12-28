@@ -1,6 +1,6 @@
 # MacKit
 
-macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成系统初始化、Rime 输入法管理、应用解隔离和 LibreTV 运行。
+macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成 Rime 输入法管理、应用解隔离和 LibreTV 运行。
 
 - **零依赖**：只用 Node 内置模块，不需要 `npm install`
 - **本机运行**：MacKit 自身只监听 `127.0.0.1`，界面不加载任何 CDN / 外链资源
@@ -11,7 +11,6 @@ macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠�
 
 | 模块 | 干什么 | 前置 / 说明 |
 | --- | --- | --- |
-| **系统初始化** | 设置 Git 全局项（`user.name`、`user.email`、`safe.directory`、代理、`credential.helper`），把 GitHub Token 存进钥匙串 | 需要本机已装 `git`；Token 只写入 macOS 钥匙串 |
 | **Rime 输入法** | 安装 / 更新万象拼音（官方整包）与雾凇拼音（跟随 `main` 分支），两套可并存切换；管理语法模型、皮肤布局、自定义短语表与多端同步（配置设备标识 / `sync_dir` + 立即同步） | 需要鼠须管（Squirrel）；会写入 `~/Library/Rime` |
 | **应用解隔离** | 扫描 `/Applications` 或手动粘贴路径，批量移除 `com.apple.quarantine` | 个别应用会弹系统管理员授权 |
 | **LibreTV** | 下载官方预构建包并以子进程常驻运行（不内置任何点播 / 直播源） | 需要联网下载；默认仅本机 `127.0.0.1:19080` |
@@ -104,14 +103,13 @@ git clone https://github.com/Giaosm/MacKit.git
 ### 模块会改动的外部位置
 
 - **Rime 输入法**：`~/Library/Rime/` 下的方案、补丁、自定义短语表与用户词库；多端同步会修改 `installation.yaml` 并写入配置的 `sync_dir`；并通过鼠须管重新部署 / 同步。
-- **系统初始化**：`git config --global` 的上述白名单键；GitHub Token 写入 macOS 钥匙串（`github.com`）。
 - **应用解隔离**：所选应用 / 目录的 `com.apple.quarantine` 扩展属性。
 
 ### 安全说明
 
 - MacKit 自身只监听 `127.0.0.1`；LibreTV 默认也只监听 `127.0.0.1`，手动开启「允许局域网访问」后会监听 `0.0.0.0`，此时同网段设备只靠访问密码保护，请勿在公共网络开启。
 - 界面零外部资源（无 CDN、无外链字体 / 图标），无遥测。
-- GitHub Token 只写入钥匙串，不落盘、不写日志。
+- MacKit 不读写 GitHub Token；自更新只执行 `git fetch` / `git pull --ff-only`，凭据由你自己的 git 配置管理。
 - 修改 `~/Library/Rime`、移除系统 App 隔离属性等操作可能触发系统管理员授权弹窗；密码由系统处理，不落盘、不写日志。
 - 删除用户数据、覆盖配置等危险操作会二次确认。
 
@@ -123,7 +121,7 @@ git clone https://github.com/Giaosm/MacKit.git
 2. 校验后删除 `/Applications/MacKit.app` 与 `~/Applications/MacKit.app`
 3. 询问是否连 `~/.mackit/` 一起删除（默认保留）
 
-卸载脚本**不删除**程序目录本身，也**不删除**钥匙串里的 GitHub 凭据；末尾会列出这些残留项供你自行处理。
+卸载脚本**不删除**程序目录本身，也**不改动**你的 Git 配置与凭据。
 
 ## 常见问题
 

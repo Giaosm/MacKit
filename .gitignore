@@ -15,3 +15,4 @@ node_modules/
 
 # 本地智能体工作区（含本地笔记，不随开源发布）
 .workbuddy/
+.codebuddy/

@@ -17,8 +17,8 @@ import { BACKEND_MODULES } from './web/modules.js';
 function readVersion() {
   try {
     const obj = JSON.parse(fs.readFileSync(path.join(paths.APP_DIR, 'package.json'), 'utf8'));
-    return typeof obj.version === 'string' ? obj.version : '1.1.1';
-  } catch { return '1.1.1'; }
+    return typeof obj.version === 'string' ? obj.version : '1.1.2';
+  } catch { return '1.1.2'; }
 }
 const VERSION = readVersion();
 
@@ -258,7 +258,6 @@ const QUERY_ROUTES = Object.freeze([
   // 会真的去 GitHub 查一次 release（有可见的联网副作用）→ 必须由界面发起
   { path: '/api/rime/wanxiang', module: 'rime', query: 'wanxiang', guard: '查询万象拼音版本' },
   { path: '/api/rime/rice', module: 'rime', query: 'rice', guard: '查询雾凇拼音版本' },
-  { path: '/api/sysinit/state', module: 'sysinit', query: 'state' },
   // MacKit 自更新（force=1 绕过缓存）
   {
     path: '/api/selfupdate/status', module: 'selfupdate', query: 'status',

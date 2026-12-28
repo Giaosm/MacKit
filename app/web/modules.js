@@ -1,13 +1,6 @@
 // MacKit · 模块清单（**前后端唯一事实源**）
 export const MODULES = Object.freeze([
   {
-    id: 'sysinit',
-    title: '系统初始化',
-    icon: 'gear',
-    view: './views/sysinit.js',
-    backend: 'sysinit.js',
-  },
-  {
     id: 'rime',
     title: 'Rime 输入法',
     icon: 'ime',
