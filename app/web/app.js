@@ -212,9 +212,8 @@ function diffView(lines) {
 const statusLight = (st) => el('span', { class: `light light--${['ok', 'warn', 'error'].includes(st) ? st : 'warn'}`, title: ({ ok: '正常', warn: '需注意', error: '异常' })[st] || '' });
 const badge = (text, kind) => el('span', { class: `badge${kind ? ' badge--' + kind : ''}`, text });
 
-function emptyState({ icon = '·', title, text, actions = [] }) {
+function emptyState({ title, text, actions = [] }) {
   const box = el('div', { class: 'empty' }, [
-    el('div', { class: 'empty__icon', text: icon }),
     el('div', { class: 'empty__title', text: title }),
     text ? el('div', { class: 'muted', text }) : null,
   ]);

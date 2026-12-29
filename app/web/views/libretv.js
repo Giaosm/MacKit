@@ -206,7 +206,7 @@ export default {
 
     const statusCard = el('div', { class: 'card section' }, [
       el('div', { class: 'card__head' }, [
-        el('div', { class: 'card__title' }, [lamp, '① 服务状态']),
+        el('div', { class: 'card__title' }, [lamp, '服务状态']),
         btnCheck,
       ]),
       statGrid,
@@ -247,7 +247,7 @@ export default {
     const btnSave = ui.button({ label: '保存设置', kind: 'primary', onClick: () => saveConfig() });
 
     const configCard = el('div', { class: 'card section' }, [
-      el('div', { class: 'card__head' }, [el('div', { class: 'card__title', text: '② 端口与网络' })]),
+      el('div', { class: 'card__head' }, [el('div', { class: 'card__title', text: '端口与网络' })]),
       lineRow('端口', [
         portInput,
         el('span', { class: 'muted', style: 'font-size:12px', text: '1024–65535；被占用时启动会自动顺延' }),
@@ -266,7 +266,7 @@ export default {
     });
     const logCard = el('div', { class: 'card section' }, [
       el('div', { class: 'card__head' }, [
-        el('div', { class: 'card__title', text: '③ 运行日志' }),
+        el('div', { class: 'card__title', text: '运行日志' }),
         el('div', { class: 'row' }, [
           ui.button({ label: '刷新日志', sm: true, onClick: () => refreshLogs(true) }),
         ]),
@@ -299,7 +299,7 @@ export default {
       const hasNew = !!(L && !L.error && L.upToDate === false && st.data && st.data.installed);
       updateNote.hidden = !hasNew;
       updateNote.textContent = hasNew
-        ? `⬆ 有新版本 v${L.version}（本地 v${localVersion || '?'}），点「⬆ 更新」升级；新版本启动成功后会清掉旧版本目录。`
+        ? `有新版本 v${L.version}（本地 v${localVersion || '?'}），点「更新」升级；新版本启动成功后会清掉旧版本目录。`
         : '';
 
       if (!L) { val.upstream.textContent = st.checking ? '检查中…' : '—'; return; }
@@ -370,7 +370,7 @@ export default {
       // 「更新」只在确实存在新版本时可点（上游版本未知 / 检查失败 / 已最新 都禁用）
       const upd = updateState();
       ui.setButton(btnUpdate, {
-        label: upd.ok ? '⬆ 更新' : '更新',
+        label: '更新',
         kind: upd.ok ? 'primary' : '',
         disabled: st.busy || !upd.ok,
         title: upd.text,
@@ -444,7 +444,7 @@ export default {
         if (showToast) {
           if (r.error) ui.toast('warn', `检查更新失败：${r.error}`);
           else if (r.upToDate) ui.toast('ok', `已是最新版本 v${r.version}`);
-          else ui.toast('warn', `有新版本 v${r.version}，点「⬆ 更新」升级`);
+          else ui.toast('warn', `有新版本 v${r.version}，点「更新」升级`);
         }
       } catch (err) {
         if (showToast) ui.toast('err', err.message || '检查更新失败');

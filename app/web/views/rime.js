@@ -128,7 +128,7 @@ export default {
         el('div', {}, [el('h1', { text: 'Rime 输入法' }), el('div', { class: 'muted', text: '万象 / 雾凇 · 语法模型 · 外观' })]),
         el('div', { class: 'row' }, [
           // 联网无通道可选：出网由系统层 TUN 分流。
-          ui.button({ label: '⟳ 重新检测', onClick: load }),
+          ui.button({ label: '重新检测', onClick: load }),
         ]),
       );
       body.replaceChildren();
@@ -152,9 +152,9 @@ export default {
         title: sy.syncDir || '',
         style: 'flex:2 1 140px; min-width:120px; max-width:320px; color:var(--fg); cursor:default',
       });
-      const saveIdBtn = ui.button({ label: '保存标识', onClick: () => runSyncAction('set_installation_id', { id: idInput.value }, saveIdBtn, '⏳ 保存中…', '设备标识已保存') });
+      const saveIdBtn = ui.button({ label: '保存标识', onClick: () => runSyncAction('set_installation_id', { id: idInput.value }, saveIdBtn, '保存中…', '设备标识已保存') });
       const pickBtn = ui.button({ label: '选择目录', onClick: () => pickSyncDir(pickBtn, dirInput) });
-      const syncBtn = ui.button({ label: '⟳ 立即同步', kind: 'primary', onClick: () => runSyncAction('sync_now', {}, syncBtn, '⏳ 同步中…', '同步完成') });
+      const syncBtn = ui.button({ label: '立即同步', kind: 'primary', onClick: () => runSyncAction('sync_now', {}, syncBtn, '同步中…', '同步完成') });
       return ui.card('多端同步', el('div', {}, [
         el('div', { class: 'muted', text: '使用 Rime 原生同步：写入本机快照并合并其他设备的快照；其他平台在各自 Rime 里指向同一个共享目录即可。' }),
         el('div', { style: 'display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:var(--space-3)' }, [
@@ -174,13 +174,13 @@ export default {
     }
 
     async function pickSyncDir(btn, dirInput) {
-      await withBusyButton(btn, '⏳ 选择中…', async () => {
+      await withBusyButton(btn, '选择中…', async () => {
         let r;
         try { r = await ctx.api('GET', '/api/rime/pick-sync-dir'); }
         catch (err) { ui.toast('err', err.message || '选择目录失败'); return; }
         if (!r || r.canceled || !r.path) return;
         dirInput.value = r.path;
-        ui.setButton(btn, { label: '⏳ 保存中…', disabled: true });
+        ui.setButton(btn, { label: '保存中…', disabled: true });
         try {
           const t = await ctx.runTask('rime', 'set_sync_dir', { dir: r.path });
           if (t === null) return;
@@ -259,7 +259,7 @@ export default {
           if (g.remoteError) ui.toast('warn', `检查模型更新失败：${g.remoteError}`);
           else if (!g.installed) ui.toast('warn', '尚未安装万象模型');
           else if (g.upToDate) ui.toast('ok', '万象模型已是最新');
-          else ui.toast('warn', '万象模型有新版本，可点「⬆ 更新万象模型」');
+          else ui.toast('warn', '万象模型有新版本，可点「更新万象模型」');
         }
       } catch (err) {
         const msg = err.message || String(err);
@@ -276,7 +276,7 @@ export default {
     function grammarStatusLine(model) {
       const g = S.grammarUpstream;
       const installed = model ? `已装 · ${ctx.fmtSize(model.size)}` : '未装';
-      if (!g) return el('div', { class: 'muted', style: 'font-size:12px', text: `${installed} · ⟳ 检查中…` });
+      if (!g) return el('div', { class: 'muted', style: 'font-size:12px', text: `${installed} · 检查中…` });
       if (g.remoteError) {
         return el('div', { class: 'warn-box', text: `检查失败：${g.remoteError} · 点「检查」重试` });
       }
@@ -285,11 +285,11 @@ export default {
       if (g.upToDate === false) {
         return el('div', {
           class: 'warn-box',
-          text: `⬆ 有新版本：上游 ${upDay}（${ctx.fmtSize(g.remoteSize)}）· 本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）· 点更新覆盖`,
+          text: `有新版本：上游 ${upDay}（${ctx.fmtSize(g.remoteSize)}）· 本地 ${fmtDay(g.localMtime)}（${ctx.fmtSize(g.localSize)}）· 点更新覆盖`,
         });
       }
       if (g.upToDate === true) {
-        return el('div', { class: 'muted', text: `✓ 最新 · ${ctx.fmtSize(g.localSize)} · 本地 ${fmtDay(g.localMtime)} / 上游 ${upDay}` });
+        return el('div', { class: 'muted', text: `最新 · ${ctx.fmtSize(g.localSize)} · 本地 ${fmtDay(g.localMtime)} / 上游 ${upDay}` });
       }
       return el('div', { class: 'muted', text: `本地 ${fmtDay(g.localMtime)} · ${ctx.fmtSize(g.localSize)} · 上游大小未知` });
     }
@@ -334,7 +334,7 @@ export default {
     /** 方案 / 模型共用的「检查」按钮。 */
     function checkButton(checking, onClick, title) {
       return ui.button({
-        label: checking ? '⏳ 检测中…' : '⟳ 检查',
+        label: checking ? '检测中…' : '检查',
         title: title || '',
         disabled: checking,
         onClick,
@@ -366,7 +366,7 @@ export default {
     }
 
     function distAction(kind, id, enabled, ready, upd) {
-      if (upd || !ready) return { text: upd ? '⬆ 更新' : '⬇ 安装', primary: true, run: () => installDist(kind, id) };
+      if (upd || !ready) return { text: upd ? '更新' : '安装', primary: true, run: () => installDist(kind, id) };
       if (enabled) return { text: '关闭', primary: false, run: () => toggleDistLocal(kind, id, false) };
       return { text: '启用', primary: true, run: () => toggleDistLocal(kind, id, true) };
     }
@@ -387,7 +387,7 @@ export default {
         body: el('div', {}, [
           el('p', { class: 'muted', text: `将「${labelText}」${enable ? '加入' : '从'}方案选单${enable ? '并置顶' : '移除'}，随后重新部署。` }),
           el('p', { class: 'muted section', text: enable
-            ? '方案文件已在本地，这一步不下载整包；想拉取上游最新版本请用「⬆ 更新」。'
+            ? '方案文件已在本地，这一步不下载整包；想拉取上游最新版本请用「更新」。'
             : '只改方案选单，不删本地方案文件；之后想用点「启用」即可，不用重新下载。移除后 F4 里不再出现这套方案。' }),
         ]),
       });
@@ -436,7 +436,7 @@ export default {
 
     function riceUpstreamLine() {
       const r = S.rice;
-      if (!r) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '⟳ 正在检查上游雾凇版本…' });
+      if (!r) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '正在检查上游雾凇版本…' });
       if (r.remoteError) {
         return el('div', { class: 'warn-box', style: 'margin-top:var(--space-2)', text: `雾凇版本检查失败：${r.remoteError}（可点「检查雾凇版本」重试）` });
       }
@@ -445,11 +445,11 @@ export default {
       if (r.upToDate === false) {
         return el('div', {
           class: 'warn-box', style: 'margin-top:var(--space-2)',
-          text: `⬆ 上游 main 有新提交：本地基线 ${base} → 上游 ${up}——点「⬆ 更新雾凇拼音」重新拉取。`,
+          text: `上游 main 有新提交：本地基线 ${base} → 上游 ${up}——点「更新雾凇拼音」重新拉取。`,
         });
       }
       if (r.upToDate === true) {
-        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `✓ 已跟随上游 main 最新提交（${up}）` });
+        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `已跟随上游 main 最新提交（${up}）` });
       }
       // 判不了就要明说：没基线（比如用别的方式装的）不能冒充「已是最新」
       if (!r.installed) {
@@ -457,7 +457,7 @@ export default {
       }
       return el('div', {
         class: 'warn-box', style: 'margin-top:var(--space-2)',
-        text: `已安装，但没有安装基线（大概是用别的方式装的），无法判断是否有新提交。上游 main ${up}——点「⬆ 更新」可建立基线。`,
+        text: `已安装，但没有安装基线（大概是用别的方式装的），无法判断是否有新提交。上游 main ${up}——点「更新」可建立基线。`,
       });
     }
 
@@ -473,8 +473,8 @@ export default {
           if (r.remoteError) ui.toast('warn', `检查雾凇拼音版本失败：${r.remoteError}`);
           else if (!r.installed) ui.toast('info', `尚未安装雾凇拼音（上游 main ${(r.latest && r.latest.short) || '未知'}）`);
           else if (r.upToDate === true) ui.toast('ok', '已跟随上游 main 最新提交');
-          else if (r.upToDate === null) ui.toast('info', '没有安装基线，无法判断是否有更新（点「⬆ 更新」建立）');
-          else ui.toast('warn', '上游 main 有新提交，可点「⬆ 更新雾凇拼音」');
+          else if (r.upToDate === null) ui.toast('info', '没有安装基线，无法判断是否有更新（点「更新」建立）');
+          else ui.toast('warn', '上游 main 有新提交，可点「更新雾凇拼音」');
         }
       } catch (err) {
         const msg = err.message || String(err);
@@ -504,7 +504,7 @@ export default {
 
     function wanxiangUpstreamLine() {
       const w = S.wanxiang;
-      if (!w) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '⟳ 正在检查上游万象版本…' });
+      if (!w) return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: '正在检查上游万象版本…' });
       if (w.remoteError) {
         return el('div', { class: 'warn-box', style: 'margin-top:var(--space-2)', text: `万象版本检查失败：${w.remoteError}（可点「检查万象版本」重试）` });
       }
@@ -514,11 +514,11 @@ export default {
       if (w.upToDate === false) {
         return el('div', {
           class: 'warn-box', style: 'margin-top:var(--space-2)',
-          text: `⬆ 万象拼音有新版本：上游 ${up}，本地 v${w.localVersion || '?'}——点「⬆ 更新万象拼音」覆盖安装。`,
+          text: `万象拼音有新版本：上游 ${up}，本地 v${w.localVersion || '?'}——点「更新万象拼音」覆盖安装。`,
         });
       }
       if (w.upToDate === true) {
-        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `✓ 万象拼音已是最新（${up}）` });
+        return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `万象拼音已是最新（${up}）` });
       }
       return el('div', { class: 'muted', style: 'margin-top:var(--space-2)', text: `本地 ${w.localVersion ? `v${w.localVersion}` : '未安装'} · 上游 ${up}` });
     }
@@ -535,7 +535,7 @@ export default {
           if (w.remoteError) ui.toast('warn', `检查万象拼音版本失败：${w.remoteError}`);
           else if (!w.installed) ui.toast('info', `尚未安装万象拼音（上游 ${w.latest ? w.latest.tag : '未知'}）`);
           else if (w.upToDate) ui.toast('ok', '万象拼音已是最新');
-          else ui.toast('warn', '万象拼音有新版本，可点「⬆ 更新万象拼音」');
+          else ui.toast('warn', '万象拼音有新版本，可点「更新万象拼音」');
         }
       } catch (err) {
         const msg = err.message || String(err);
@@ -571,7 +571,7 @@ export default {
       const g = S.grammarUpstream;
       const sel = distSelect(GRAMMAR_MODELS, modelId, (v) => { S.grammarModel = v; render(); });
       const modelBtn = ui.button({
-        label: !wanxiang ? '⬇ 安装' : (mdlUpd ? '⬆ 更新' : '更新'),
+        label: !wanxiang ? '安装' : (mdlUpd ? '更新' : '更新'),
         kind: (!wanxiang || mdlUpd) ? 'primary' : '',
         disabled: !!wanxiang && !mdlUpd,   // 已装且上游没新版 → 不让点
         title: !wanxiang

@@ -80,7 +80,7 @@ export default {
       ]);
       let body;
       if (items.length === 0) {
-        body = ui.empty({ icon: '✅', title: '没有无法打开的应用', text: '当前 /Applications 里被隔离的应用都能正常通过 Gatekeeper 打开。' });
+        body = ui.empty({ title: '没有无法打开的应用', text: '当前 /Applications 里被隔离的应用都能正常通过 Gatekeeper 打开。' });
       } else {
         const grid = el('div', { class: 'app-grid' }, items.map((it) => {
           const checked = S.scanSelected.has(it.path);
@@ -215,16 +215,16 @@ export default {
         el('div', { class: 'row row--between section' }, [
           el('span', { class: 'unseal-sub', text: '结果' }),
           el('span', { class: 'row' }, [
-            ui.badge(`✅ 成功 ${okList.length}`, 'ok'),
-            ui.badge(`⏭ 跳过 ${skipped.length}`, 'warn'),
-            ui.badge(`❌ 失败 ${failed.length}`, 'err'),
+            ui.badge(`成功 ${okList.length}`, 'ok'),
+            ui.badge(`跳过 ${skipped.length}`, 'warn'),
+            ui.badge(`失败 ${failed.length}`, 'err'),
           ]),
         ]),
-        okList.length ? el('div', {}, [el('div', { class: 'muted', text: '✅ 成功：' }), names(okList)]) : null,
-        authCancelled.length ? el('div', { class: 'warn-box section' }, [`⏭ 已跳过（授权被取消）：${authCancelled.map((s) => of(s)).join('、')}`]) : null,
-        otherSkip.length ? el('div', { class: 'section' }, [el('div', { class: 'muted', text: '⏭ 其他跳过：' }), names(otherSkip)]) : null,
+        okList.length ? el('div', {}, [el('div', { class: 'muted', text: '成功：' }), names(okList)]) : null,
+        authCancelled.length ? el('div', { class: 'warn-box section' }, [`已跳过（授权被取消）：${authCancelled.map((s) => of(s)).join('、')}`]) : null,
+        otherSkip.length ? el('div', { class: 'section' }, [el('div', { class: 'muted', text: '其他跳过：' }), names(otherSkip)]) : null,
         failed.length ? el('div', { class: 'err-box section' }, [
-          el('div', { text: '❌ 失败（可复制路径后重试）：' }),
+          el('div', { text: '失败（可复制路径后重试）：' }),
           el('ul', {}, failed.map((s) => el('li', {}, [
             el('span', { class: 'mono', text: of(s) }), ' ',
             ui.button({ label: '复制路径', sm: true, onClick: () => ui.copy(of(s), '已复制路径') }),
