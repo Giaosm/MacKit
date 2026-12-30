@@ -24,6 +24,13 @@ export const MODULES = Object.freeze([
     backend: 'libretv.js',
   },
   {
+    id: 'compress',
+    title: '图片压缩',
+    icon: 'image',
+    view: './views/compress.js',
+    backend: 'compress.js',
+  },
+  {
     // 没有独立页面、也不占侧边栏：入口是**顶栏**的版本号胶囊（见 app.js 的 initUpdateChip）。
     id: 'selfupdate',
     title: 'MacKit 自更新',

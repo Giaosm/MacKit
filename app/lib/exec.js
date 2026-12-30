@@ -154,6 +154,12 @@ function resolveBin(name) {
     if (ABSOLUTE_ALLOWED.includes(name)) return name;
     throw new AppError(ERR.CMD_NOT_ALLOWED, `不允许的命令路径：${name}`);
   }
+  // GIF 压缩用：每次现查（装好 gifsicle 后无需重启服务）；参数由 lib/compress.js 固定构造
+  if (name === 'gifsicle') {
+    const p = paths.gifsicleBin();
+    if (!p) throw new AppError(ERR.ENV_MISSING, '未找到 gifsicle（可执行 brew install gifsicle 后重试）');
+    return p;
+  }
   const fixed = BIN_MAP[name];
   if (!fixed) {
     throw new AppError(ERR.CMD_NOT_ALLOWED, `命令不在白名单：${name}`);

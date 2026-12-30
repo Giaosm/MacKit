@@ -124,6 +124,16 @@ export const CURL_BIN = firstExisting(['/usr/bin/curl'], '/usr/bin/curl');
 export const SCUTIL_BIN = firstExisting(['/usr/sbin/scutil'], '/usr/sbin/scutil');
 export const SPCTL_BIN = firstExisting(['/usr/sbin/spctl'], '/usr/sbin/spctl');
 export const SIPS_BIN = firstExisting(['/usr/bin/sips'], '/usr/bin/sips');
+/** GIF 动图压缩用 gifsicle；每次调用现查（装好 / 卸载后点「重新检测」即可生效，无需重启服务） */
+export function gifsicleBin() {
+  return firstExisting([
+    `${BREW_PREFIX}/bin/gifsicle`,
+    '/opt/homebrew/bin/gifsicle',
+    '/usr/local/bin/gifsicle',
+    path.join(HOME, '.local', 'bin', 'gifsicle'),
+    path.join(MACKIT_DIR, 'bin', 'gifsicle'),
+  ], firstOnPath('gifsicle') || '');
+}
 /** pid 会被系统复用，发信号前必须核对命令行 */
 export const PS_BIN = firstExisting(['/bin/ps', '/usr/bin/ps'], '/bin/ps');
 /** Next.js standalone 启动后进程标题被改写，只能靠 cwd 认出是自己那份 */

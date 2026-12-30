@@ -519,6 +519,43 @@ label.check { display: inline-flex; align-items: center; gap: var(--space-2); cu
 /* 单卡片内的子分区标题（工具条下方：扫描结果 / 手工粘贴 / 结果） */
 .unseal-sub { font-weight: 600; font-size: 13px; margin: var(--space-4) 0 var(--space-2); }
 
+/* 图片压缩 */
+.compress-drop {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-1); padding: var(--space-6) var(--space-4);
+  border: 1.5px dashed var(--border); border-radius: var(--radius);
+  background: var(--bg-sunken); cursor: pointer; text-align: center;
+  transition: border-color .12s, background .12s;
+}
+.compress-drop:hover, .compress-drop.is-over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-sunken));
+}
+.compress-drop__title { font-weight: 600; }
+/* 条目多时只让列表内部滚动（同 Rime 自定义短语），卡片本身不跟着变长 */
+.compress-list {
+  list-style: none; margin: 0; padding: 0 var(--space-2);
+  max-height: 320px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg-muted) 40%, transparent) transparent;
+}
+.compress-item {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-3) 0; border-bottom: 1px solid var(--border);
+}
+.compress-item:last-child { border-bottom: none; }
+.compress-thumb {
+  width: 56px; height: 56px; flex: none; object-fit: cover;
+  border-radius: var(--radius-sm); background: var(--bg-sunken); border: 1px solid var(--border);
+}
+.compress-info { flex: 1; min-width: 0; }
+.compress-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compress-meta { font-size: 12px; margin-top: 2px; }
+.compress-status { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: 12px; margin-top: 4px; }
+.compress-err { color: var(--err); overflow-wrap: anywhere; }
+.compress-actions { display: flex; gap: var(--space-2); flex: none; align-items: center; }
+
 /* 自定义滚动条 */
 .main, .logdrawer__body, .modal__body {
   scrollbar-width: thin;

@@ -8,17 +8,18 @@ import * as paths from './lib/paths.js';
 import * as store from './lib/store.js';
 import * as proxy from './lib/proxy.js';
 import * as runner from './lib/runner.js';
+import { compressGifBuffer } from './lib/compress.js';
 import { AppError, ERR, toErrObj, hasLiveChildren, spawnDetached } from './lib/exec.js';
 import { parseReqUrl } from './lib/requrl.js';
 // 模块清单（web/ 下，前后端共用）：决定加载哪些模块、侧边栏有哪些入口。
 import { BACKEND_MODULES } from './web/modules.js';
 
-/** 版本号（读取 package.json，失败回落）。 */
+/** 版本号唯一来源：app/package.json（读取失败返回空串，界面隐藏版本号）。 */
 function readVersion() {
   try {
     const obj = JSON.parse(fs.readFileSync(path.join(paths.APP_DIR, 'package.json'), 'utf8'));
-    return typeof obj.version === 'string' ? obj.version : '1.1.3';
-  } catch { return '1.1.3'; }
+    return typeof obj.version === 'string' ? obj.version : '';
+  } catch { return ''; }
 }
 const VERSION = readVersion();
 
@@ -82,6 +83,34 @@ function sendError(res, err) { const obj = toErrObj(err); sendJson(res, statusFo
 
 // 请求体
 const MAX_BODY = 1_000_000;
+/** GIF 上传上限（原始二进制请求体） */
+const MAX_GIF_UPLOAD = 50 * 1024 * 1024;
+
+/** 读取原始二进制请求体（GIF 压缩用），超过上限直接拒绝。 */
+function readRawBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > maxBytes) {
+        done = true;
+        reject(new AppError(ERR.PARSE_FAILED, `上传文件过大（上限 ${Math.round(maxBytes / 1024 / 1024)}MB）`));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => { if (!done) { done = true; reject(err); } });
+  });
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -286,6 +315,8 @@ const QUERY_ROUTES = Object.freeze([
     path: '/api/libretv/logs', module: 'libretv', query: 'logs',
     params: (url) => ({ lines: Number(url.searchParams.get('lines')) || 120 }),
   },
+  // 图片压缩：GIF 依赖本机 gifsicle，前端进页面时先查一次
+  { path: '/api/compress/status', module: 'compress', query: 'status' },
 ]);
 /** `${method} ${path}` → 路由定义（启动时构建一次，分发时一次 Map 查找）。 */
 const QUERY_ROUTES_BY_KEY = new Map(QUERY_ROUTES.map((r) => [`${r.method || 'GET'} ${r.path}`, r]));
@@ -318,6 +349,30 @@ async function handleApi(req, res, url) {
     const body = route.body ? await readBody(req) : undefined;
     const params = route.params ? route.params(url, body) : {};
     ok(res, await queryModule(route.module, route.query, params));
+    return;
+  }
+
+  // 图片压缩：GIF 动图上传原始字节 → 调本机 gifsicle 压到 target（字节）以内 → 直接回二进制结果
+  if (method === 'POST' && pathname === '/api/compress/gif') {
+    requireUiTriggered(req, '压缩 GIF');
+    const target = Number.parseInt(url.searchParams.get('target') || '', 10);
+    if (!Number.isFinite(target) || target < 1 || target > 200_000_000) {
+      throw new AppError(ERR.PARSE_FAILED, '目标大小不合法');
+    }
+    const input = await readRawBody(req, MAX_GIF_UPLOAD);
+    const ctrl = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ctrl.abort(); });
+    const out = await compressGifBuffer(input, target, { signal: ctrl.signal });
+    res.writeHead(200, {
+      'Content-Type': 'image/gif',
+      'Cache-Control': 'no-store',
+      'Content-Length': out.buffer.length,
+      'X-Mackit-Original-Size': String(out.originalSize),
+      'X-Mackit-Output-Size': String(out.buffer.length),
+      'X-Mackit-Output-Width': String(out.width),
+      'X-Mackit-Output-Height': String(out.height),
+    });
+    res.end(out.buffer);
     return;
   }
 

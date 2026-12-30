@@ -1,6 +1,6 @@
 # MacKit
 
-macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成 Rime 输入法管理、应用解隔离和 LibreTV 运行。
+macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠标就能完成 Rime 输入法管理、应用解隔离、LibreTV 运行和图片压缩。
 
 - **零依赖**：只用 Node 内置模块，不需要 `npm install`
 - **本机运行**：MacKit 自身只监听 `127.0.0.1`，界面不加载任何 CDN / 外链资源
@@ -14,6 +14,7 @@ macOS 日常维护工具箱：本地 Node 服务 + 原生网页界面，点鼠�
 | **Rime 输入法** | 安装 / 更新万象拼音（官方整包）与雾凇拼音（跟随 `main` 分支），两套可并存切换；管理语法模型、皮肤布局、自定义短语表与多端同步（配置设备标识 / `sync_dir` + 立即同步） | 需要鼠须管（Squirrel）；会写入 `~/Library/Rime` |
 | **应用解隔离** | 扫描 `/Applications` 或手动粘贴路径，批量移除 `com.apple.quarantine` | 个别应用会弹系统管理员授权 |
 | **LibreTV** | 下载官方预构建包并以子进程常驻运行（不内置任何点播 / 直播源） | 需要联网下载；默认仅本机 `127.0.0.1:19080` |
+| **图片压缩** | 上传一张或多张 JPG / PNG / WebP / GIF，设置每张的目标大小上限（MB），压到目标以内后单张或 ZIP 下载 | 静态图在浏览器内用 Canvas 压缩；GIF 动图需要本机 `gifsicle`（`brew install gifsicle`），单文件上限 50MB |
 
 MacKit 自身更新在**顶栏右侧的版本胶囊**上（`更新（N）` / `已是最新` / `检查更新`）。
 
@@ -23,6 +24,7 @@ MacKit 自身更新在**顶栏右侧的版本胶囊**上（`更新（N）` / `�
 - Node.js 20+（Homebrew 或官网安装包均可；不需要执行 `npm install`）
 - `git`（用于 MacKit 自更新；ZIP 下载的副本无法自动更新）
 - 可选：鼠须管 Squirrel（Rime 模块）
+- 可选：`gifsicle`（图片压缩模块的 GIF 动图压缩；`brew install gifsicle`，缺失时 JPG / PNG / WebP 仍可正常使用）
 
 ## 安装
 
@@ -93,7 +95,7 @@ git clone https://github.com/Giaosm/MacKit.git
 | `server.out` | 服务启动日志（stdout / stderr） |
 | `app-launch.log` | `.app` 启动记录，启动失败先看这里 |
 | `logs/`、`history/` | 任务日志与最近 10 条任务历史 |
-| `cache/` | 上游版本检查、雾凇安装基线等缓存 |
+| `cache/` | 上游版本检查、雾凇安装基线、GIF 压缩临时文件（用完即删）等缓存 |
 | `libretv/` | LibreTV 程序目录、状态、日志与访问密码（权限 600） |
 
 ### 安装产物
@@ -109,6 +111,7 @@ git clone https://github.com/Giaosm/MacKit.git
 
 - MacKit 自身只监听 `127.0.0.1`；LibreTV 默认也只监听 `127.0.0.1`，手动开启「允许局域网访问」后会监听 `0.0.0.0`，此时同网段设备只靠访问密码保护，请勿在公共网络开启。
 - 界面零外部资源（无 CDN、无外链字体 / 图标），无遥测。
+- 图片压缩的 JPG / PNG / WebP 完全在浏览器本地完成，不上传服务器；GIF 动图只在本机 MacKit 服务内用 `gifsicle` 处理，临时文件用完即删。
 - MacKit 不读写 GitHub Token；自更新只执行 `git fetch` / `git pull --ff-only`，凭据由你自己的 git 配置管理。
 - 修改 `~/Library/Rime`、移除系统 App 隔离属性等操作可能触发系统管理员授权弹窗；密码由系统处理，不落盘、不写日志。
 - 删除用户数据、覆盖配置等危险操作会二次确认。
@@ -165,5 +168,5 @@ MacKit 自己只负责本地界面、任务调度和配置编排，输入法、�
 | [Node.js](https://nodejs.org/) | MacKit 运行时 | MIT |
 
 - 上述项目各自遵循其许可证，使用、修改或再分发时请遵守对应条款；MacKit 不修改上游源码，也不对其内容负责（仅在检测到 TUN Fake-IP 时临时调整已安装 LibreTV 构建产物中的一条 SSRF 网段，停止后自动还原）。
-- MacKit 自身零第三方 npm 依赖；此外会调用 macOS 自带的命令行工具（`git`、`curl`、`unzip`、`tar`、`sips`、`osascript`、`xattr`、`spctl`、`ps`、`lsof` 等）。
+- MacKit 自身零第三方 npm 依赖；此外会调用 macOS 自带的命令行工具（`git`、`curl`、`unzip`、`tar`、`sips`、`osascript`、`xattr`、`spctl`、`ps`、`lsof` 等），以及可选的 `gifsicle`（GIF 压缩）。
 - 感谢以上项目的作者与社区。如果这些项目对你有帮助，欢迎去它们的仓库点个 Star。
